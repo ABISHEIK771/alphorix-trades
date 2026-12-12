@@ -8,9 +8,7 @@ import {
   CreditCard,
   Database,
   Edit3,
-  ExternalLink,
   Laptop,
-  Mail,
   MessageSquare,
   Plus,
   QrCode,
@@ -55,7 +53,9 @@ import {
   adminSendPaymentEmail,
   adminSyncBaselineCatalog,
   adminUpdatePaymentDecision,
+  type AdminEmailDiagnostics,
   fetchAdminDevices,
+  fetchAdminEmailDiagnostics,
   fetchCourseLessons,
   fetchFreeVideos,
   fetchMentorshipSettings,
@@ -83,33 +83,6 @@ import type {
   UserProfile,
 } from '../types/academy';
 import { formatDateIndia, formatInr, sanitizeId } from '../utils/formatters';
-
-function buildGmailComposeUrl(params: {
-  toEmail: string;
-  studentName: string;
-  courseTitle: string;
-  receiptNumber: string;
-  totalInr: number;
-  statusType: 'wait' | 'approved' | 'rejected';
-}): string {
-  const subject =
-    params.statusType === 'approved'
-      ? `Course Access Approved: ${params.courseTitle} — alphorix`
-      : params.statusType === 'rejected'
-        ? `Payment Verification Needed (${params.receiptNumber}) — alphorix`
-        : `Payment Submitted — Please Wait for Confirmation (${params.receiptNumber}) — alphorix`;
-
-  const body =
-    params.statusType === 'approved'
-      ? `Hi ${params.studentName || 'Student'},\n\nWe have confirmed your payment of Rs ${params.totalInr} for "${params.courseTitle}" (Receipt: ${params.receiptNumber}).\n\nYour uploaded course videos are now unlocked inside your Student Dashboard on alphorix.\n\nInstagram: @alphorix.trades`
-      : params.statusType === 'rejected'
-        ? `Hi ${params.studentName || 'Student'},\n\nWe could not verify your payment submission of Rs ${params.totalInr} for "${params.courseTitle}" (Receipt: ${params.receiptNumber}).\n\nPlease reply to this email or message @alphorix.trades on Instagram with your payment screenshot and UTR reference number.\n\nTeam alphorix`
-        : `Hi ${params.studentName || 'Student'},\n\nWe received your payment submission of Rs ${params.totalInr} for "${params.courseTitle}" (Receipt: ${params.receiptNumber}).\n\nPlease wait while we verify your payment. Once confirmed by our admin, your course videos will be unlocked automatically in your Student Dashboard.\n\nInstagram: @alphorix.trades`;
-
-  return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
-    params.toEmail
-  )}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-}
 
 type AdminTab = 'analytics' | 'courses' | 'lessons' | 'students' | 'payments' | 'leads';
 
@@ -168,11 +141,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [paymentSettingsMsg, setPaymentSettingsMsg] = React.useState('');
   const [qrUploading, setQrUploading] = React.useState(false);
   const [paymentActionMsg, setPaymentActionMsg] = React.useState('');
-  const [paymentGmailFallback, setPaymentGmailFallback] = React.useState<{
-    label: string;
-    url: string;
-  } | null>(null);
   const [emailStatus, setEmailStatus] = React.useState<PaymentEmailStatus>('unconfigured');
+  const [emailDiagnostics, setEmailDiagnostics] = React.useState<AdminEmailDiagnostics | null>(null);
   const [busyOrderId, setBusyOrderId] = React.useState<string | null>(null);
 
   // Free Preview Videos Manager State
@@ -240,6 +210,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         payCfg,
         mentorCfg,
         mailStatus,
+        mailDiag,
         fvList,
         devList,
       ] = await Promise.all([
@@ -252,6 +223,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         fetchPaymentSettings(),
         fetchMentorshipSettings(),
         fetchPaymentEmailStatus(),
+        fetchAdminEmailDiagnostics().catch(() => null),
         fetchFreeVideos(true),
         fetchAdminDevices().catch(() => [] as AdminDevice[]),
       ]);
@@ -264,6 +236,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setPaymentSettings(payCfg);
       setMentorshipSettings(mentorCfg);
       setEmailStatus(mailStatus);
+      setEmailDiagnostics(mailDiag);
       setFreeVideos(fvList);
       if (devList.length > 0) {
         setAdminDevices(devList);
@@ -804,28 +777,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handlePaymentDecision = async (
     order: OrderRecord,
-    action: 'approve' | 'reject' | 'wait' | 'restore'
+    action: 'approve' | 'reject' | 'restore'
   ) => {
     setBusyOrderId(order.orderId);
     setPaymentActionMsg('');
-    setPaymentGmailFallback(null);
+    const registeredStudentName =
+      students.find((s) => s.uid === order.userId)?.displayName?.trim() || order.userName;
     try {
-      const composeFallbackUrl = (statusType: 'wait' | 'approved' | 'rejected') =>
-        buildGmailComposeUrl({
-          toEmail: order.userEmail,
-          studentName: order.userName,
-          courseTitle: order.courseTitle,
-          receiptNumber: order.receiptNumber,
-          totalInr: order.totalInr,
-          statusType,
-        });
-
       if (action === 'restore') {
         await adminUpdatePaymentDecision({
           orderId: order.orderId,
           userId: order.userId,
           courseId: order.courseId,
-          studentName: order.userName,
+          studentName: registeredStudentName,
           courseTitle: order.courseTitle,
           orderStatus: 'pending',
           enrollmentStatus: 'pending',
@@ -833,35 +797,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         await loadAdminData();
         await onRefreshCourses();
         setPaymentActionMsg(
-          `Restored ${order.userName} (${order.courseTitle}) from Rejected / Trash back to Pending Confirmations.`
-        );
-        return;
-      }
-
-      if (action === 'wait') {
-        const mailRes = await adminSendPaymentEmail({
-          toEmail: order.userEmail,
-          studentName: order.userName,
-          courseTitle: order.courseTitle,
-          receiptNumber: order.receiptNumber,
-          totalInr: order.totalInr,
-          statusType: 'wait',
-        });
-        if (mailRes.reason === 'smtp_auth_failed') {
-          setEmailStatus('auth_failed');
-        }
-        if (!mailRes.sent) {
-          setPaymentGmailFallback({
-            label: `Open Gmail Wait Email for ${order.userEmail}`,
-            url: composeFallbackUrl('wait'),
-          });
-        }
-        setPaymentActionMsg(
-          mailRes.sent
-            ? `Wait confirmation email sent via Gmail to ${order.userEmail}.`
-            : mailRes.reason === 'smtp_auth_failed'
-              ? `Gmail SMTP rejected the login (use a 16-character Google App Password in Secrets). Use "Open Gmail" to send the pre-filled wait email to ${order.userEmail}.`
-              : `Automatic Gmail SMTP is not enabled yet. Click "Open Gmail" to send the pre-filled wait email directly to ${order.userEmail}.`
+          `Restored ${registeredStudentName} (${order.courseTitle}) from Rejected / Trash back to Pending Confirmations.`
         );
         return;
       }
@@ -871,14 +807,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           orderId: order.orderId,
           userId: order.userId,
           courseId: order.courseId,
-          studentName: order.userName,
+          studentName: registeredStudentName,
           courseTitle: order.courseTitle,
           orderStatus: 'paid',
           enrollmentStatus: 'active',
         });
         const mailRes = await adminSendPaymentEmail({
           toEmail: order.userEmail,
-          studentName: order.userName,
+          studentName: registeredStudentName,
           courseTitle: order.courseTitle,
           receiptNumber: order.receiptNumber,
           totalInr: order.totalInr,
@@ -886,12 +822,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         });
         if (mailRes.reason === 'smtp_auth_failed') {
           setEmailStatus('auth_failed');
-        }
-        if (!mailRes.sent) {
-          setPaymentGmailFallback({
-            label: `Open Gmail Approval Email for ${order.userEmail}`,
-            url: composeFallbackUrl('approved'),
-          });
         }
         await loadAdminData();
         await onRefreshCourses();
@@ -901,8 +831,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             : '.';
         setPaymentActionMsg(
           mailRes.sent
-            ? `Payment approved for ${order.userName}. Stage videos unlocked${billNote} Approval Gmail sent to ${order.userEmail}.`
-            : `Payment approved for ${order.userName} and stage videos are now unlocked${billNote} Click "Open Gmail" to notify ${order.userEmail}.`
+            ? `Payment approved for ${registeredStudentName}. Stage videos unlocked${billNote} Automated approval email sent to ${order.userEmail}.`
+            : `Payment approved for ${registeredStudentName} and stage videos are now unlocked${billNote}`
         );
         return;
       }
@@ -911,14 +841,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         orderId: order.orderId,
         userId: order.userId,
         courseId: order.courseId,
-        studentName: order.userName,
+        studentName: registeredStudentName,
         courseTitle: order.courseTitle,
         orderStatus: 'rejected',
         enrollmentStatus: 'revoked',
       });
       const mailRes = await adminSendPaymentEmail({
         toEmail: order.userEmail,
-        studentName: order.userName,
+        studentName: registeredStudentName,
         courseTitle: order.courseTitle,
         receiptNumber: order.receiptNumber,
         totalInr: order.totalInr,
@@ -927,18 +857,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (mailRes.reason === 'smtp_auth_failed') {
         setEmailStatus('auth_failed');
       }
-      if (!mailRes.sent) {
-        setPaymentGmailFallback({
-          label: `Open Gmail Verification Notice for ${order.userEmail}`,
-          url: composeFallbackUrl('rejected'),
-        });
-      }
       await loadAdminData();
       await onRefreshCourses();
       setPaymentActionMsg(
         mailRes.sent
-          ? `Moved ${order.userName} to Rejected / Trash (video access locked) and notified ${order.userEmail}.`
-          : `Moved ${order.userName} to Rejected / Trash (restorable anytime). Use "Open Gmail" if you want to email ${order.userEmail}.`
+          ? `Moved ${registeredStudentName} to Rejected / Trash (video access locked) and automatically notified ${order.userEmail}.`
+          : `Moved ${registeredStudentName} to Rejected / Trash (restorable anytime).`
       );
     } catch (err) {
       setPaymentActionMsg(err instanceof Error ? err.message : 'Unable to update payment decision.');
@@ -986,23 +910,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleToggleStudentAccess = async (enr: Enrollment) => {
     const currentlyUnlocked = enr.status === 'active' || enr.status === 'completed';
+    const matchingOrder = orders.find((o) => o.orderId === enr.orderId);
+    const matchingStudent = students.find((s) => s.uid === enr.userId);
+    const registeredName =
+      matchingStudent?.displayName?.trim() || matchingOrder?.userName || enr.userName;
+    const recipientEmail =
+      matchingOrder?.userEmail || matchingStudent?.email || enr.userEmail;
+
     setPaymentActionMsg('');
     try {
       await adminUpdatePaymentDecision({
         orderId: enr.orderId,
         userId: enr.userId,
         courseId: enr.courseId,
-        studentName: enr.userName,
+        studentName: registeredName,
         courseTitle: enr.courseTitle,
         orderStatus: currentlyUnlocked ? 'rejected' : 'paid',
         enrollmentStatus: currentlyUnlocked ? 'revoked' : 'active',
       });
+
+      let emailSent = false;
+      if (recipientEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+        const mailRes = await adminSendPaymentEmail({
+          toEmail: recipientEmail,
+          studentName: registeredName,
+          courseTitle: enr.courseTitle,
+          receiptNumber: matchingOrder?.receiptNumber || enr.orderId,
+          totalInr: matchingOrder?.totalInr || 0,
+          statusType: currentlyUnlocked ? 'rejected' : 'approved',
+        });
+        emailSent = mailRes.sent;
+        if (mailRes.reason === 'smtp_auth_failed') {
+          setEmailStatus('auth_failed');
+        }
+      }
+
       await loadAdminData();
       await onRefreshCourses();
       setPaymentActionMsg(
         currentlyUnlocked
-          ? `Course access revoked for ${enr.userName} (${enr.courseTitle}).`
-          : `Course video access granted to ${enr.userName} (${enr.courseTitle}).`
+          ? emailSent
+            ? `Course access revoked for ${registeredName} (${enr.courseTitle}) and notice sent to ${recipientEmail}.`
+            : `Course access revoked for ${registeredName} (${enr.courseTitle}).`
+          : emailSent
+            ? `Course video access granted to ${registeredName} (${enr.courseTitle}) and confirmation email sent to ${recipientEmail}.`
+            : `Course video access granted to ${registeredName} (${enr.courseTitle}).`
       );
     } catch (err) {
       setPaymentActionMsg(err instanceof Error ? err.message : 'Unable to update course access.');
@@ -2167,32 +2119,78 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               )}
             </div>
 
-            {emailStatus === 'auth_failed' && (
-              <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-100 leading-relaxed space-y-1">
-                <div className="font-semibold text-amber-300">
-                  Gmail Automatic SMTP Needs a 16-Character App Password
+            <div
+              className={`p-4 rounded-xl border text-xs leading-relaxed space-y-3 ${
+                emailStatus === 'ready'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-100'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-100'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-white flex items-center gap-2">
+                  <span>Automated Email Delivery</span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11px] font-mono ${
+                      emailStatus === 'ready'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {emailStatus === 'ready'
+                      ? 'Active & Ready'
+                      : emailStatus === 'auth_failed'
+                        ? 'Gmail Login Rejected (535-5.7.8)'
+                        : 'Credentials Not Configured'}
+                  </span>
                 </div>
-                <p>
-                  Google rejected the configured SMTP password (<span className="font-mono">535-5.7.8</span>). Enable 2-Step Verification on your Google account, generate a 16-character App Password, and save it to <span className="font-mono">GMAIL_APP_PASSWORD</span> in Secrets—or use the 1-click <span className="font-semibold text-white">Open Gmail</span> buttons below.
-                </p>
+                {emailDiagnostics && (
+                  <div className="text-[11px] font-mono text-slate-300">
+                    {emailDiagnostics.hasGmailUser
+                      ? `Sender: ${emailDiagnostics.gmailUserHint} (${emailDiagnostics.gmailPassLength} chars)`
+                      : 'GMAIL_USER not set'}
+                    {emailDiagnostics.hasResend ? ' · Resend API Ready' : ''}
+                  </div>
+                )}
               </div>
-            )}
+
+              {emailStatus !== 'ready' && (
+                <div className="space-y-1 text-amber-100/90">
+                  <p>
+                    {emailStatus === 'auth_failed'
+                      ? 'Google rejected the current GMAIL_APP_PASSWORD (535-5.7.8). Regular Gmail passwords do not work for automated emails.'
+                      : 'Set GMAIL_USER and GMAIL_APP_PASSWORD (or RESEND_API_KEY) in AI Studio Secrets so Welcome, Purchase-Wait, and Approval emails send automatically.'}
+                  </p>
+                  <p className="text-slate-300">
+                    Fix: On <span className="font-mono text-white">alphorix.trades@gmail.com</span>, turn ON <strong>2-Step Verification</strong> &rarr; open <strong>App passwords</strong> &rarr; create a 16-character App Password &rarr; paste it into <span className="font-mono text-white">GMAIL_APP_PASSWORD</span> in Secrets (and set <span className="font-mono text-white">GMAIL_USER</span> to <span className="font-mono text-white">alphorix.trades@gmail.com</span>).
+                  </p>
+                </div>
+              )}
+
+              {emailDiagnostics?.recentLogs && emailDiagnostics.recentLogs.length > 0 && (
+                <div className="pt-2 border-t border-white/10 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-300">
+                    Recent Automated Email Activity ({emailDiagnostics.welcomeSentCount ?? 0} welcome emails sent)
+                  </div>
+                  <div className="space-y-1 max-h-32 overflow-y-auto">
+                    {emailDiagnostics.recentLogs.map((log, i) => (
+                      <div
+                        key={`${log.timestamp}-${i}`}
+                        className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono bg-[#080D1A] px-2.5 py-1.5 rounded border border-white/10"
+                      >
+                        <span className={log.sent ? 'text-emerald-300' : 'text-rose-300'}>
+                          [{log.sent ? 'SENT' : 'FAIL'}] {log.emailType} &rarr; {log.toHint}
+                        </span>
+                        <span className="text-slate-400 truncate max-w-[260px]">{log.detail}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
 
             {paymentActionMsg && (
-              <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 leading-relaxed flex flex-wrap items-center justify-between gap-3">
+              <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 leading-relaxed">
                 <span>{paymentActionMsg}</span>
-                {paymentGmailFallback && (
-                  <a
-                    href={paymentGmailFallback.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 shrink-0"
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                    <span>{paymentGmailFallback.label}</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                )}
               </div>
             )}
 
@@ -2208,7 +2206,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </h2>
                   </div>
                   <span className="text-xs text-slate-400">
-                    Notification copies go to abisheikkirubakaran@gmail.com
+                    Notification copies go to alphorix.trades@gmail.com
                   </span>
                 </div>
 
@@ -2222,14 +2220,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="space-y-3">
                     {visiblePendingOrders.map((o) => {
                       const isBusy = busyOrderId === o.orderId;
-                      const waitGmailUrl = buildGmailComposeUrl({
-                        toEmail: o.userEmail,
-                        studentName: o.userName,
-                        courseTitle: o.courseTitle,
-                        receiptNumber: o.receiptNumber,
-                        totalInr: o.totalInr,
-                        statusType: 'wait',
-                      });
                       return (
                         <div
                           key={o.orderId}
@@ -2273,24 +2263,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               Give Access (Approve)
                             </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handlePaymentDecision(o, 'wait')}
-                              className="px-3 py-2 border border-white/15 hover:bg-white/5 text-slate-200 text-xs font-medium rounded-lg inline-flex items-center gap-1.5"
-                            >
-                              <Mail className="w-3.5 h-3.5 text-amber-300" />
-                              Send Wait Mail
-                            </button>
-                            <a
-                              href={waitGmailUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-3 py-2 border border-white/15 hover:bg-white/5 text-slate-200 text-xs font-medium rounded-lg inline-flex items-center gap-1.5"
-                            >
-                              <span>Open Gmail</span>
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
                             <button
                               type="button"
                               disabled={isBusy}

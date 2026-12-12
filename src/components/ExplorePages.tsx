@@ -669,8 +669,10 @@ export const EnrollmentFlowPage: React.FC<EnrollmentFlowPageProps> = ({
     (mentorshipSettings.manuallyClosed || remainingSlots <= 0);
 
   const validPhoneDigits = phone.replace(/\D/g, '').length >= 7;
+  const validCity = city.trim().length >= 2;
+  const validAddress = address.trim().length >= 8;
   const accountReady = Boolean(
-    user && displayName.trim().length >= 2 && validPhoneDigits
+    user && displayName.trim().length >= 2 && validPhoneDigits && validCity && validAddress
   );
 
   const persistProfileIfNeeded = async () => {
@@ -682,6 +684,14 @@ export const EnrollmentFlowPage: React.FC<EnrollmentFlowPageProps> = ({
     }
     if (!validPhoneDigits) {
       setAccountError('Please enter a valid phone number with your country code.');
+      return false;
+    }
+    if (!validCity) {
+      setAccountError('Please enter your city (mandatory).');
+      return false;
+    }
+    if (!validAddress) {
+      setAccountError('Please enter your complete residential / billing address (mandatory).');
       return false;
     }
     await updateStudentProfile(user.uid, {
@@ -889,25 +899,29 @@ export const EnrollmentFlowPage: React.FC<EnrollmentFlowPageProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs text-slate-300 mb-1">
-                      City (Optional)
+                      City <span className="text-rose-400">*</span>
                     </label>
                     <input
                       type="text"
+                      required
+                      minLength={2}
                       value={city}
                       onChange={(e) => setCity(e.target.value)}
-                      placeholder="Optional"
+                      placeholder="Enter your city"
                       className="w-full px-3 py-2.5 bg-[#060911] border border-white/15 rounded-lg text-sm text-white"
                     />
                   </div>
                   <div className="sm:col-span-2">
                     <label className="block text-xs text-slate-300 mb-1">
-                      Address (Optional)
+                      Complete Address (Mandatory) <span className="text-rose-400">*</span>
                     </label>
                     <textarea
                       rows={2}
+                      required
+                      minLength={8}
                       value={address}
                       onChange={(e) => setAddress(e.target.value)}
-                      placeholder="Street / Locality / Postal Code (Optional)"
+                      placeholder="House / Flat No., Street, Locality, State & PIN / Postal Code"
                       className="w-full px-3 py-2.5 bg-[#060911] border border-white/15 rounded-lg text-sm text-white"
                     />
                   </div>
@@ -1072,8 +1086,8 @@ export const EnrollmentFlowPage: React.FC<EnrollmentFlowPageProps> = ({
                   className="w-full py-3 px-5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2"
                 >
                   <ShieldCheck className="w-4 h-4" />
-                  {!validPhoneDigits
-                    ? 'Enter Phone Number to Continue'
+                  {!accountReady
+                    ? 'Enter Name, Phone, City & Address to Continue'
                     : `Continue to Payment (${formatInr(activeCourse.priceInr)})`}
                 </button>
               )}

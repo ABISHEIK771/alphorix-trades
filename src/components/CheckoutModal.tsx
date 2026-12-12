@@ -6,7 +6,6 @@ import {
   Copy,
   CreditCard,
   Download,
-  ExternalLink,
   Lock,
   Mail,
   QrCode,
@@ -18,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { DEFAULT_MENTORSHIP_SETTINGS, DEFAULT_PAYMENT_SETTINGS } from '../data/catalogBaseline';
+import { resolveFirebaseUserEmail } from '../firebase';
 import {
   commitVerifiedOrderAndEnrollment,
   fetchPaymentSettings,
@@ -29,12 +29,14 @@ import type {
   OrderRecord,
   PaymentMethod,
   PaymentSettings,
+  UserProfile,
 } from '../types/academy';
 import { downloadTextFile, formatInr } from '../utils/formatters';
 
 interface CheckoutModalProps {
   course: Course | null;
   user: User | null;
+  profile?: UserProfile | null;
   mentorshipSettings?: MentorshipSettings;
   existingEnrollmentStatus?: Enrollment['status'];
   onSignIn: () => Promise<User | null>;
@@ -83,6 +85,7 @@ function loadRazorpayScript(): Promise<boolean> {
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   course,
   user,
+  profile,
   mentorshipSettings = DEFAULT_MENTORSHIP_SETTINGS,
   existingEnrollmentStatus,
   onSignIn,
@@ -209,10 +212,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       throw new Error(verified.error || 'Payment submission could not be processed.');
     }
 
+    const resolvedEmail = resolveFirebaseUserEmail(activeUser);
+    const resolvedStudentName =
+      (profile?.displayName || '').trim() ||
+      (typeof verifyBody.studentName === 'string' ? verifyBody.studentName.trim() : '') ||
+      activeUser.displayName ||
+      resolvedEmail.split('@')[0] ||
+      'Student';
     const { order } = await commitVerifiedOrderAndEnrollment({
       userId: activeUser.uid,
-      userName: activeUser.displayName || activeUser.email?.split('@')[0] || 'Student',
-      userEmail: activeUser.email || '',
+      userName: resolvedStudentName,
+      userEmail: resolvedEmail,
       courseId: verified.courseId,
       courseTitle: verified.courseTitle,
       orderId: verified.orderId,
@@ -277,8 +287,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           description: orderInit.courseTitle,
           order_id: orderInit.gatewayOrderId,
           prefill: {
-            name: activeUser.displayName || '',
-            email: activeUser.email || '',
+            name: (profile?.displayName || '').trim() || activeUser.displayName || '',
+            email: resolveFirebaseUserEmail(activeUser),
           },
           theme: { color: '#059669' },
           handler: async (response: {
@@ -288,8 +298,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           }) => {
             setBusy(true);
             try {
+              const resolvedEmail = resolveFirebaseUserEmail(activeUser);
               await finalizePendingSubmission(activeUser!, {
                 orderToken: orderInit.orderToken,
+                studentName:
+                  (profile?.displayName || '').trim() ||
+                  activeUser.displayName ||
+                  resolvedEmail.split('@')[0] ||
+                  'Student',
+                studentEmail: resolvedEmail,
                 ...response,
               });
             } catch (err) {
@@ -330,11 +347,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
     setBusy(true);
     try {
+      const resolvedEmail = resolveFirebaseUserEmail(user);
       await finalizePendingSubmission(user, {
         orderToken: gatewayOrder.orderToken,
         transactionRef: cleanRef,
         payerUpiId: cleanUpi,
-        studentName: user.displayName || user.email?.split('@')[0] || 'Student',
+        studentName:
+          (profile?.displayName || '').trim() ||
+          user.displayName ||
+          resolvedEmail.split('@')[0] ||
+          'Student',
+        studentEmail: resolvedEmail,
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not submit payment confirmation.');
@@ -449,31 +472,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <Mail className="w-3.5 h-3.5 shrink-0" />
                   <span>
                     {emailSentNotice
-                      ? `Wait confirmation sent and details emailed to abisheikkirubakaran@gmail.com.`
-                      : `Your request is saved in Admin Console for abisheikkirubakaran@gmail.com.`}
+                      ? 'Your automated purchase & wait-for-confirmation email has been sent to your inbox, and the admin has been notified.'
+                      : 'Your order is saved and queued for admin confirmation.'}
                   </span>
                 </div>
               </div>
             </div>
-
-            {!emailSentNotice && (
-              <a
-                href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
-                  'abisheikkirubakaran@gmail.com'
-                )}&su=${encodeURIComponent(
-                  `Payment Paid: ${submittedOrder.userName} · ${submittedOrder.courseTitle} (Rs ${submittedOrder.totalInr})`
-                )}&body=${encodeURIComponent(
-                  `Name: ${submittedOrder.userName}\nEmail: ${submittedOrder.userEmail}\nUPI ID: ${submittedOrder.payerUpiId || 'Not provided'}\nSelected Plan: ${submittedOrder.courseTitle}\nPayment Paid: Rs ${submittedOrder.totalInr}\nUTR / Ref: ${submittedOrder.gatewayPaymentId}\nReceipt: ${submittedOrder.receiptNumber}\n\nPlease verify and give access to course videos.`
-                )}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full py-2.5 px-4 bg-[#080D1A] border border-emerald-500/40 hover:bg-emerald-500/10 text-emerald-300 text-xs font-medium rounded-lg flex items-center justify-center gap-2 transition-colors"
-              >
-                <Mail className="w-3.5 h-3.5" />
-                <span>Send Payment Details via Gmail to abisheikkirubakaran@gmail.com</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
 
             <div className="border border-white/10 rounded-lg bg-[#080D1A] p-4 space-y-2.5 text-xs">
               <div className="flex justify-between">

@@ -5,7 +5,13 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import nodemailer from 'nodemailer';
+import nodemailer, { type Transporter } from 'nodemailer';
+import {
+  buildAdminDecisionEmail,
+  buildAdminPurchaseAlertEmail,
+  buildCoursePurchaseWaitEmail,
+  buildWelcomeEmail,
+} from './emailTemplates.ts';
 import { BASELINE_PRICING } from './src/data/baselinePricing.ts';
 
 dotenv.config();
@@ -32,31 +38,145 @@ const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID?.trim() || '';
 const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
 const HAS_RAZORPAY = Boolean(RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET);
 const cleanEnvValue = (val?: string) => (val || '').replace(/^["']|["']$/g, '').trim();
-const GMAIL_USER = cleanEnvValue(process.env.GMAIL_USER);
+const AUTOMATION_GMAIL_USER = 'alphorix.trades@gmail.com';
+const rawEnvGmailUser = cleanEnvValue(process.env.GMAIL_USER);
+let activeGmailUser =
+  rawEnvGmailUser && rawEnvGmailUser.toLowerCase() !== 'abisheikkirubakaran@gmail.com'
+    ? rawEnvGmailUser
+    : AUTOMATION_GMAIL_USER;
 const GMAIL_APP_PASSWORD = cleanEnvValue(process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '');
-const HAS_GMAIL_CREDENTIALS = Boolean(GMAIL_USER && GMAIL_APP_PASSWORD);
+const RESEND_API_KEY = cleanEnvValue(process.env.RESEND_API_KEY);
+const RESEND_FROM_EMAIL = cleanEnvValue(process.env.RESEND_FROM_EMAIL) || 'alphorix <onboarding@resend.dev>';
+const HAS_RESEND = Boolean(RESEND_API_KEY);
+const HAS_GMAIL_CREDENTIALS = Boolean(activeGmailUser && GMAIL_APP_PASSWORD);
 const BOOTSTRAP_ADMIN_EMAIL = 'alphorix.trade@gmail.com';
 const ADMIN_EMAILS = ['alphorix.trade@gmail.com'];
-const ADMIN_PAYMENT_NOTIFY_EMAIL = 'abisheikkirubakaran@gmail.com';
+const ADMIN_PAYMENT_NOTIFY_EMAIL = 'alphorix.trades@gmail.com';
 const VIDEO_UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'videos');
 const IMAGE_UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'images');
+const WELCOME_LOG_DIR = path.resolve(process.cwd(), 'data');
+const WELCOME_SENT_FILE = path.resolve(WELCOME_LOG_DIR, 'welcome_sent.json');
 const MAX_VIDEO_BYTES = 150 * 1024 * 1024; // 150 MB
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
 type SmtpState = 'unconfigured' | 'ready' | 'auth_failed';
-let smtpState: SmtpState = HAS_GMAIL_CREDENTIALS ? 'ready' : 'unconfigured';
+let smtpState: SmtpState = HAS_GMAIL_CREDENTIALS || HAS_RESEND ? 'ready' : 'unconfigured';
+let smtpLastError: string | null = null;
 
-const gmailTransporter = HAS_GMAIL_CREDENTIALS
-  ? nodemailer.createTransport({
-      host: 'smtp.gmail.com',
-      port: 465,
-      secure: true,
-      auth: {
-        user: GMAIL_USER,
-        pass: GMAIL_APP_PASSWORD,
-      },
-    })
+function maskEmailAddress(email: string): string {
+  const parts = email.split('@');
+  if (parts.length !== 2) return '';
+  const local = parts[0];
+  const maskedLocal = local.length <= 2 ? `${local[0] || '*'}*` : `${local.slice(0, 2)}***`;
+  return `${maskedLocal}@${parts[1]}`;
+}
+
+function buildGmailTransporter(user: string, pass: string) {
+  return nodemailer.createTransport({
+    name: 'gmail.com',
+    host: 'smtp.gmail.com',
+    port: 465,
+    secure: true,
+    auth: { user, pass },
+  });
+}
+
+let gmailTransporter: Transporter | null = HAS_GMAIL_CREDENTIALS
+  ? buildGmailTransporter(activeGmailUser, GMAIL_APP_PASSWORD)
   : null;
+
+async function verifyOrRecoverGmailTransporter(): Promise<void> {
+  if (!HAS_GMAIL_CREDENTIALS || !gmailTransporter) return;
+
+  const candidates = Array.from(
+    new Set([
+      activeGmailUser,
+      AUTOMATION_GMAIL_USER,
+      BOOTSTRAP_ADMIN_EMAIL,
+    ].map((e) => e.trim()).filter(Boolean))
+  );
+
+  let lastErr: unknown = null;
+  for (const candidateUser of candidates) {
+    try {
+      const transporter: Transporter =
+        candidateUser === activeGmailUser
+          ? gmailTransporter
+          : buildGmailTransporter(candidateUser, GMAIL_APP_PASSWORD);
+      await transporter.verify();
+      activeGmailUser = candidateUser;
+      gmailTransporter = transporter;
+      smtpState = 'ready';
+      smtpLastError = null;
+      console.log(`Gmail SMTP verified cleanly for ${maskEmailAddress(activeGmailUser)}.`);
+      return;
+    } catch (error) {
+      lastErr = error;
+    }
+  }
+
+  const errObj =
+    lastErr && typeof lastErr === 'object'
+      ? (lastErr as { code?: string; responseCode?: number; response?: string; message?: string })
+      : {};
+  const rawSummary = `${errObj.code || ''} ${errObj.responseCode || ''} ${errObj.response || errObj.message || ''}`
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+
+  if (isSmtpAuthError(lastErr)) {
+    smtpLastError =
+      `Google rejected SMTP login (${rawSummary || '535-5.7.8'}). Make sure Secret GMAIL_USER is alphorix.trades@gmail.com and GMAIL_APP_PASSWORD is the 16-letter App Password from myaccount.google.com/apppasswords.`;
+    smtpState = HAS_RESEND ? 'ready' : 'auth_failed';
+    console.warn(
+      `Gmail SMTP login rejected for ${candidates.map(maskEmailAddress).join(', ')}: ${rawSummary}`
+    );
+  } else {
+    smtpLastError = rawSummary || 'SMTP verification failed';
+  }
+}
+
+fs.mkdirSync(WELCOME_LOG_DIR, { recursive: true });
+const sentWelcomeUids = new Set<string>();
+try {
+  if (fs.existsSync(WELCOME_SENT_FILE)) {
+    const parsed = JSON.parse(fs.readFileSync(WELCOME_SENT_FILE, 'utf-8'));
+    if (Array.isArray(parsed)) {
+      for (const uid of parsed) {
+        if (typeof uid === 'string' && uid) sentWelcomeUids.add(uid);
+      }
+    }
+  }
+} catch {
+  // Start with empty welcome ledger if corrupt
+}
+
+function recordWelcomeSentUid(uid: string): void {
+  sentWelcomeUids.add(uid);
+  try {
+    fs.writeFileSync(WELCOME_SENT_FILE, JSON.stringify(Array.from(sentWelcomeUids)), 'utf-8');
+  } catch {
+    // Non-fatal persistence fallback
+  }
+}
+
+function resolveAppOrigin(req: express.Request): string {
+  const envUrl = cleanEnvValue(process.env.APP_URL);
+  if (envUrl && /^https?:\/\//i.test(envUrl) && envUrl !== 'MY_APP_URL') {
+    return envUrl.replace(/\/+$/, '');
+  }
+  const fwdProto =
+    typeof req.headers['x-forwarded-proto'] === 'string'
+      ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+      : '';
+  const proto = fwdProto === 'https' || fwdProto === 'http' ? fwdProto : req.protocol || 'https';
+  const fwdHost =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : '';
+  const host = (fwdHost || req.get('host') || 'localhost:3000').replace(/[^a-zA-Z0-9.:-]/g, '');
+  return `${proto}://${host}`;
+}
 
 function isSmtpAuthError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -70,37 +190,197 @@ function isSmtpAuthError(error: unknown): boolean {
   );
 }
 
+interface EmailDeliveryLogEntry {
+  timestamp: string;
+  emailType: string;
+  toHint: string;
+  sent: boolean;
+  detail: string;
+}
+
+const recentEmailLogs: EmailDeliveryLogEntry[] = [];
+const recentWelcomeCooldown = new Map<string, number>();
+const pendingWelcomeUids = new Set<string>();
+const sentPurchaseOrderIds = new Set<string>();
+const recentDecisionEmailCooldown = new Map<string, number>();
+
+function resolveDecodedEmail(decoded: {
+  email?: string;
+  firebase?: { identities?: Record<string, unknown> };
+}): string {
+  if (typeof decoded.email === 'string' && decoded.email.trim()) {
+    return decoded.email.trim();
+  }
+  const idEmails = decoded.firebase?.identities?.email;
+  if (Array.isArray(idEmails)) {
+    for (const item of idEmails) {
+      if (typeof item === 'string' && item.trim()) {
+        return item.trim();
+      }
+    }
+  }
+  return '';
+}
+
+async function resolveRegisteredStudentName(params: {
+  uid: string;
+  idToken: string;
+  bodyName?: unknown;
+  decodedName?: unknown;
+  fallbackEmail?: string;
+}): Promise<string> {
+  const fromBody = typeof params.bodyName === 'string' ? params.bodyName.trim().slice(0, 80) : '';
+  if (fromBody) return fromBody;
+
+  const userFields = await fetchFirestoreDocWithToken('users', params.uid, params.idToken);
+  const fromProfile = userFields?.displayName?.stringValue?.trim().slice(0, 80) || '';
+  if (fromProfile) return fromProfile;
+
+  const fromToken = typeof params.decodedName === 'string' ? params.decodedName.trim().slice(0, 80) : '';
+  if (fromToken) return fromToken;
+
+  const emailLocal = (params.fallbackEmail || '').split('@')[0]?.trim() || '';
+  return emailLocal || 'Student';
+}
+
+function pushEmailLog(entry: EmailDeliveryLogEntry): void {
+  recentEmailLogs.unshift(entry);
+  if (recentEmailLogs.length > 25) {
+    recentEmailLogs.length = 25;
+  }
+}
+
 async function sendAcademyEmail(params: {
   to: string;
   subject: string;
   text: string;
+  html?: string;
+  emailType?: string;
 }): Promise<{ sent: boolean; reason: string | null }> {
-  if (!gmailTransporter || !GMAIL_USER || smtpState === 'unconfigured') {
-    return { sent: false, reason: 'not_configured' };
-  }
-  if (smtpState === 'auth_failed') {
-    return { sent: false, reason: 'smtp_auth_failed' };
-  }
-  try {
-    await gmailTransporter.sendMail({
-      from: `"alphorix" <${GMAIL_USER}>`,
-      to: params.to,
-      subject: params.subject,
-      text: params.text,
-    });
-    return { sent: true, reason: null };
-  } catch (error) {
-    if (isSmtpAuthError(error)) {
-      smtpState = 'auth_failed';
-      console.warn(
-        'Gmail SMTP login was rejected (535-5.7.8). Use a 16-character Google App Password in GMAIL_APP_PASSWORD or use the Open Gmail compose fallback.'
-      );
-      return { sent: false, reason: 'smtp_auth_failed' };
+  const emailType = params.emailType || 'academy_email';
+  const toHint = maskEmailAddress(params.to) || 'recipient';
+
+  // 1. Primary: Gmail SMTP via Nodemailer when configured and valid
+  if (gmailTransporter && activeGmailUser && smtpState !== 'auth_failed') {
+    try {
+      const info = await gmailTransporter.sendMail({
+        from: `"alphorix Trading Academy" <${activeGmailUser}>`,
+        to: params.to,
+        subject: params.subject,
+        text: params.text,
+        messageId: `<${crypto.randomUUID()}@gmail.com>`,
+        ...(params.html ? { html: params.html } : {}),
+      });
+      const acceptedCount = Array.isArray(info.accepted) ? info.accepted.length : 0;
+      if (acceptedCount > 0) {
+        pushEmailLog({
+          timestamp: new Date().toISOString(),
+          emailType,
+          toHint,
+          sent: true,
+          detail: `Accepted via Gmail SMTP (${String(info.response || '250 OK').slice(0, 60)})`,
+        });
+        console.log(`[Email Sent] ${emailType} -> ${toHint} (${info.messageId || 'ok'})`);
+        return { sent: true, reason: null };
+      }
+      pushEmailLog({
+        timestamp: new Date().toISOString(),
+        emailType,
+        toHint,
+        sent: false,
+        detail: `SMTP did not accept recipient (${Array.isArray(info.rejected) ? info.rejected.length : 0} rejected)`,
+      });
+      return { sent: false, reason: 'smtp_rejected' };
+    } catch (error) {
+      if (isSmtpAuthError(error)) {
+        smtpLastError =
+          'Google SMTP rejected login (535-5.7.8). Ensure GMAIL_USER is alphorix.trades@gmail.com and GMAIL_APP_PASSWORD is its 16-character Google App Password.';
+        smtpState = HAS_RESEND ? 'ready' : 'auth_failed';
+        console.warn(
+          `Gmail SMTP login rejected for ${activeGmailUser} (535-5.7.8).`
+        );
+        if (!HAS_RESEND) {
+          pushEmailLog({
+            timestamp: new Date().toISOString(),
+            emailType,
+            toHint,
+            sent: false,
+            detail: 'Gmail SMTP auth failed (535-5.7.8)',
+          });
+          return { sent: false, reason: 'smtp_auth_failed' };
+        }
+      } else {
+        const msg = error instanceof Error ? error.message : String(error);
+        smtpLastError = msg.slice(0, 180);
+        console.warn('Gmail SMTP send failed:', msg);
+        if (!HAS_RESEND) {
+          pushEmailLog({
+            timestamp: new Date().toISOString(),
+            emailType,
+            toHint,
+            sent: false,
+            detail: msg.slice(0, 100),
+          });
+          return { sent: false, reason: 'smtp_send_failed' };
+        }
+      }
     }
-    const msg = error instanceof Error ? error.message : String(error);
-    console.warn('Gmail SMTP send skipped:', msg);
-    return { sent: false, reason: 'smtp_send_failed' };
   }
+
+  // 2. Automated HTTPS fallback: Resend API if RESEND_API_KEY is configured
+  if (HAS_RESEND) {
+    try {
+      const resendRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${RESEND_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: RESEND_FROM_EMAIL,
+          to: [params.to],
+          subject: params.subject,
+          text: params.text,
+          ...(params.html ? { html: params.html } : {}),
+        }),
+      });
+      if (resendRes.ok) {
+        pushEmailLog({
+          timestamp: new Date().toISOString(),
+          emailType,
+          toHint,
+          sent: true,
+          detail: 'Delivered via Resend API',
+        });
+        return { sent: true, reason: null };
+      }
+      const errBody = await resendRes.text();
+      console.warn('Resend email API returned error:', errBody);
+      pushEmailLog({
+        timestamp: new Date().toISOString(),
+        emailType,
+        toHint,
+        sent: false,
+        detail: `Resend API error (${resendRes.status})`,
+      });
+      return { sent: false, reason: 'resend_send_failed' };
+    } catch (error) {
+      console.warn('Resend email request failed:', error instanceof Error ? error.message : String(error));
+      return { sent: false, reason: 'resend_send_failed' };
+    }
+  }
+
+  pushEmailLog({
+    timestamp: new Date().toISOString(),
+    emailType,
+    toHint,
+    sent: false,
+    detail: smtpState === 'auth_failed' ? 'SMTP auth failed' : 'Email credentials not configured',
+  });
+  return {
+    sent: false,
+    reason: smtpState === 'auth_failed' ? 'smtp_auth_failed' : 'not_configured',
+  };
 }
 
 fs.mkdirSync(VIDEO_UPLOAD_DIR, { recursive: true });
@@ -624,21 +904,171 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     gatewayMode: HAS_RAZORPAY ? 'razorpay' : 'manual_upi',
-    emailConfigured: smtpState === 'ready',
-    emailStatus: smtpState,
+    emailConfigured: smtpState === 'ready' || HAS_RESEND,
+    emailStatus: HAS_RESEND && smtpState === 'auth_failed' ? 'ready' : smtpState,
   });
 });
 
 app.get('/api/payments/config', (_req, res) => {
+  const effectiveStatus = HAS_RESEND && smtpState === 'auth_failed' ? 'ready' : smtpState;
   res.json({
     mode: HAS_RAZORPAY ? 'razorpay' : 'manual_upi',
     keyId: HAS_RAZORPAY ? RAZORPAY_KEY_ID : null,
     supportedMethods: ['UPI', 'Card', 'NetBanking', 'Wallet'],
     currency: 'INR',
-    emailConfigured: smtpState === 'ready',
-    emailStatus: smtpState,
+    emailConfigured: effectiveStatus === 'ready',
+    emailStatus: effectiveStatus,
     adminEmail: BOOTSTRAP_ADMIN_EMAIL,
   });
+});
+
+app.get('/api/admin/email-diagnostics', async (req, res) => {
+  const authResult = await verifyBearerUser(req);
+  if (!authResult) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const adminAllowed = await isAdminUser(authResult.decoded, authResult.token);
+  if (!adminAllowed) {
+    res.status(403).json({ error: 'Administrator access required.' });
+    return;
+  }
+
+  const effectiveStatus = HAS_RESEND && smtpState === 'auth_failed' ? 'ready' : smtpState;
+  res.json({
+    emailStatus: effectiveStatus,
+    hasGmailUser: Boolean(activeGmailUser),
+    gmailUserHint: activeGmailUser ? maskEmailAddress(activeGmailUser) : '',
+    gmailPassLength: GMAIL_APP_PASSWORD.length,
+    hasResend: HAS_RESEND,
+    lastError: smtpLastError,
+    welcomeSentCount: sentWelcomeUids.size,
+    recentLogs: recentEmailLogs.slice(0, 10),
+  });
+});
+
+app.post('/api/admin/test-email', async (req, res) => {
+  const authResult = await verifyBearerUser(req);
+  if (!authResult) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const adminAllowed = await isAdminUser(authResult.decoded, authResult.token);
+  if (!adminAllowed) {
+    res.status(403).json({ error: 'Administrator access required.' });
+    return;
+  }
+
+  const rawTo = typeof req.body?.toEmail === 'string' ? req.body.toEmail.trim() : '';
+  const toEmail = rawTo || ADMIN_PAYMENT_NOTIFY_EMAIL;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+    res.status(400).json({ error: 'Please enter a valid recipient email address.' });
+    return;
+  }
+
+  if (HAS_GMAIL_CREDENTIALS && smtpState === 'auth_failed') {
+    await verifyOrRecoverGmailTransporter();
+  }
+
+  const appOrigin = resolveAppOrigin(req);
+  const rendered = buildWelcomeEmail({
+    studentName: 'Student',
+    exploreCoursesUrl: `${appOrigin}/?view=stages`,
+  });
+
+  const emailRes = await sendAcademyEmail({
+    to: toEmail,
+    subject: rendered.subject,
+    text: rendered.text,
+    html: rendered.html,
+    emailType: 'admin_test',
+  });
+
+  const effectiveStatus = HAS_RESEND && smtpState === 'auth_failed' ? 'ready' : smtpState;
+  res.json({
+    sent: emailRes.sent,
+    reason: emailRes.reason,
+    detail: emailRes.sent
+      ? `Test Welcome email delivered to ${toEmail}.`
+      : smtpLastError || 'Email credentials are not configured or valid yet.',
+    emailStatus: effectiveStatus,
+  });
+});
+
+app.post('/api/email/welcome', async (req, res) => {
+  const authResult = await verifyBearerUser(req);
+  if (!authResult) {
+    res.status(401).json({ error: 'Authentication required to send welcome email.' });
+    return;
+  }
+
+  const uid = authResult.decoded.uid;
+  const studentEmail = resolveDecodedEmail(authResult.decoded);
+  if (!studentEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(studentEmail)) {
+    res.json({ sent: false, alreadySent: false, reason: 'no_student_email' });
+    return;
+  }
+
+  if (ADMIN_EMAILS.includes(studentEmail.toLowerCase())) {
+    res.json({ sent: false, alreadySent: false, reason: 'admin_skipped' });
+    return;
+  }
+
+  if (pendingWelcomeUids.has(uid)) {
+    res.json({ sent: false, alreadySent: true, reason: 'in_flight' });
+    return;
+  }
+
+  const isExplicitSignup = req.body?.isExplicitSignup === true;
+  const lastCooldown = recentWelcomeCooldown.get(uid) || 0;
+  if (Date.now() - lastCooldown < 15_000) {
+    res.json({ sent: false, alreadySent: true, reason: 'cooldown_recent' });
+    return;
+  }
+
+  if (sentWelcomeUids.has(uid) && !isExplicitSignup) {
+    res.json({ sent: false, alreadySent: true, reason: 'already_sent' });
+    return;
+  }
+
+  pendingWelcomeUids.add(uid);
+  try {
+    const studentName = await resolveRegisteredStudentName({
+      uid,
+      idToken: authResult.token,
+      bodyName: req.body?.studentName,
+      decodedName: authResult.decoded.name,
+      fallbackEmail: studentEmail,
+    });
+
+    const appOrigin = resolveAppOrigin(req);
+    const rendered = buildWelcomeEmail({
+      studentName,
+      exploreCoursesUrl: `${appOrigin}/?view=stages`,
+    });
+
+    const emailRes = await sendAcademyEmail({
+      to: studentEmail,
+      subject: rendered.subject,
+      text: rendered.text,
+      html: rendered.html,
+      emailType: 'welcome_signup',
+    });
+
+    if (emailRes.sent) {
+      recentWelcomeCooldown.set(uid, Date.now());
+      recordWelcomeSentUid(uid);
+    }
+
+    res.json({
+      sent: emailRes.sent,
+      alreadySent: false,
+      reason: emailRes.reason,
+      recipientHint: maskEmailAddress(studentEmail),
+    });
+  } finally {
+    pendingWelcomeUids.delete(uid);
+  }
 });
 
 app.post('/api/payments/validate-coupon', async (req, res) => {
@@ -838,14 +1268,21 @@ app.post('/api/payments/verify', async (req, res) => {
     return;
   }
 
-  const studentEmail = authResult.decoded.email || '';
-  const studentName =
-    (typeof req.body?.studentName === 'string' && req.body.studentName.trim()) ||
-    (typeof authResult.decoded.name === 'string' && authResult.decoded.name.trim()) ||
-    studentEmail.split('@')[0] ||
-    'Student';
+  const bodyStudentEmail =
+    typeof req.body?.studentEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(req.body.studentEmail.trim())
+      ? req.body.studentEmail.trim()
+      : '';
+  const studentEmail = resolveDecodedEmail(authResult.decoded) || bodyStudentEmail;
+  const studentName = await resolveRegisteredStudentName({
+    uid: authResult.decoded.uid,
+    idToken: authResult.token,
+    bodyName: req.body?.studentName,
+    decodedName: authResult.decoded.name,
+    fallbackEmail: studentEmail,
+  });
   const payerUpiId =
     typeof req.body?.payerUpiId === 'string' ? req.body.payerUpiId.trim().slice(0, 100) : '';
+  const orderId = String(claims.orderId || '');
   const courseId = String(claims.courseId || '');
   const courseTitle = String(claims.courseTitle || 'Course');
   const receiptNumber = String(claims.receiptNumber || '');
@@ -883,31 +1320,48 @@ app.post('/api/payments/verify', async (req, res) => {
       return;
     }
 
-    const emailRes = studentEmail
-      ? await sendAcademyEmail({
-          to: studentEmail,
-          subject: `alphorix · Payment Received, Waiting for Confirmation (${receiptNumber})`,
-          text: `Hello ${studentName},\n\nWe received your payment submission for ${courseTitle} (Rs. ${totalInr.toLocaleString('en-IN')}).\nReceipt: ${receiptNumber}\nPayment Ref: ${rzpPaymentId}\n\nPlease wait while the alphorix admin confirms receipt of funds and grants access to your course videos.\n\nInstagram: @alphorix.trades\n`,
-        })
-      : { sent: false, reason: 'no_student_email' };
+    const alreadySentOrderEmail = orderId ? sentPurchaseOrderIds.has(orderId) : false;
+    if (orderId) sentPurchaseOrderIds.add(orderId);
 
-    if (smtpState === 'ready') {
+    const purchaseWaitEmail = buildCoursePurchaseWaitEmail({
+      studentName,
+      courseTitle,
+      receiptNumber,
+      totalInr,
+      paymentRef: rzpPaymentId,
+      payerUpiId: payerUpiId || 'Online Checkout (Razorpay)',
+    });
+
+    const emailRes =
+      !alreadySentOrderEmail && studentEmail
+        ? await sendAcademyEmail({
+            to: studentEmail,
+            subject: purchaseWaitEmail.subject,
+            text: purchaseWaitEmail.text,
+            html: purchaseWaitEmail.html,
+            emailType: 'purchase_wait',
+          })
+        : { sent: alreadySentOrderEmail, reason: alreadySentOrderEmail ? null : 'no_student_email' };
+
+    const isSameAsAdminMailbox =
+      studentEmail.toLowerCase() === ADMIN_PAYMENT_NOTIFY_EMAIL.toLowerCase();
+
+    if (!alreadySentOrderEmail && !isSameAsAdminMailbox && (smtpState === 'ready' || HAS_RESEND)) {
+      const adminAlert = buildAdminPurchaseAlertEmail({
+        studentName,
+        studentEmail,
+        courseTitle,
+        receiptNumber,
+        totalInr,
+        paymentRef: rzpPaymentId,
+        payerUpiId: payerUpiId || 'Online Checkout (Razorpay)',
+      });
       await sendAcademyEmail({
         to: ADMIN_PAYMENT_NOTIFY_EMAIL,
-        subject: `New Payment Received · ${studentName} · ${courseTitle} (Rs. ${totalInr.toLocaleString('en-IN')})`,
-        text: [
-          'New Student Payment Pending Approval on alphorix:',
-          '',
-          `Name           : ${studentName}`,
-          `Student Email  : ${studentEmail}`,
-          `UPI ID         : ${payerUpiId || 'Paid via Gateway'}`,
-          `Selected Plan  : ${courseTitle}`,
-          `Payment Paid   : Rs. ${totalInr.toLocaleString('en-IN')}`,
-          `Payment Ref    : ${rzpPaymentId}`,
-          `Receipt Number : ${receiptNumber}`,
-          '',
-          'Open your alphorix Admin Console -> Payments & Settings and click "Approve & Give Video Access" so this student can access the course videos.',
-        ].join('\n'),
+        subject: adminAlert.subject,
+        text: adminAlert.text,
+        html: adminAlert.html,
+        emailType: 'admin_payment_alert',
       });
     }
 
@@ -952,31 +1406,48 @@ app.post('/api/payments/verify', async (req, res) => {
     .update(`${claims.gatewayOrderId}|${gatewayPaymentId}|${claims.uid}|${totalInr}`)
     .digest('hex');
 
-  const emailRes = studentEmail
-    ? await sendAcademyEmail({
-        to: studentEmail,
-        subject: `alphorix · Please Wait for Payment Confirmation (${receiptNumber})`,
-        text: `Hello ${studentName},\n\nThank you for submitting your payment for "${courseTitle}" (Rs. ${totalInr.toLocaleString('en-IN')}).\nReceipt Number: ${receiptNumber}\nYour UPI ID: ${payerUpiId || 'Not specified'}\nTransaction / UTR Ref: ${transactionRef}\n\nPlease wait for confirmation from the alphorix administrator. Once your transfer is verified, you will be granted full access to the course videos inside My Learning.\n\nInstagram: @alphorix.trades\n`,
-      })
-    : { sent: false, reason: 'no_student_email' };
+  const alreadySentOrderEmail = orderId ? sentPurchaseOrderIds.has(orderId) : false;
+  if (orderId) sentPurchaseOrderIds.add(orderId);
 
-  if (smtpState === 'ready') {
+  const purchaseWaitEmail = buildCoursePurchaseWaitEmail({
+    studentName,
+    courseTitle,
+    receiptNumber,
+    totalInr,
+    paymentRef: transactionRef,
+    payerUpiId: payerUpiId || 'UPI Transfer',
+  });
+
+  const emailRes =
+    !alreadySentOrderEmail && studentEmail
+      ? await sendAcademyEmail({
+          to: studentEmail,
+          subject: purchaseWaitEmail.subject,
+          text: purchaseWaitEmail.text,
+          html: purchaseWaitEmail.html,
+          emailType: 'purchase_wait',
+        })
+      : { sent: alreadySentOrderEmail, reason: alreadySentOrderEmail ? null : 'no_student_email' };
+
+  const isSameAsAdminMailbox =
+    studentEmail.toLowerCase() === ADMIN_PAYMENT_NOTIFY_EMAIL.toLowerCase();
+
+  if (!alreadySentOrderEmail && !isSameAsAdminMailbox && (smtpState === 'ready' || HAS_RESEND)) {
+    const adminAlert = buildAdminPurchaseAlertEmail({
+      studentName,
+      studentEmail,
+      courseTitle,
+      receiptNumber,
+      totalInr,
+      paymentRef: transactionRef,
+      payerUpiId: payerUpiId || 'UPI Transfer',
+    });
     await sendAcademyEmail({
       to: ADMIN_PAYMENT_NOTIFY_EMAIL,
-      subject: `New Payment Received · ${studentName} · ${courseTitle} (Rs. ${totalInr.toLocaleString('en-IN')})`,
-      text: [
-        'New Student Payment Pending Approval on alphorix:',
-        '',
-        `Name           : ${studentName}`,
-        `Student Email  : ${studentEmail}`,
-        `UPI ID         : ${payerUpiId || 'Not provided'}`,
-        `Selected Plan  : ${courseTitle}`,
-        `Payment Paid   : Rs. ${totalInr.toLocaleString('en-IN')}`,
-        `UTR / Txn Ref  : ${transactionRef}`,
-        `Receipt Number : ${receiptNumber}`,
-        '',
-        'Open your alphorix Admin Console -> Payments & Settings and click "Approve & Give Video Access" so this student can access the course videos.',
-      ].join('\n'),
+      subject: adminAlert.subject,
+      text: adminAlert.text,
+      html: adminAlert.html,
+      emailType: 'admin_payment_alert',
     });
   }
 
@@ -1033,20 +1504,37 @@ app.post('/api/admin/notify-payment', async (req, res) => {
     return;
   }
 
-  let subject = '';
-  let text = '';
-  if (statusType === 'wait') {
-    subject = `alphorix · Please Wait for Payment Confirmation (${receiptNumber})`;
-    text = `Hello ${studentName},\n\nWe received your enrollment payment request for "${courseTitle}" (Rs. ${totalInr.toLocaleString('en-IN')}, Receipt: ${receiptNumber}).\n\nPlease wait while we confirm receipt of the funds. Once verified, we will grant access to all your course videos.\n\nInstagram: @alphorix.trades\n`;
-  } else if (statusType === 'approved') {
-    subject = `alphorix · Course Access Granted — ${courseTitle}`;
-    text = `Hello ${studentName},\n\nYour payment (Receipt: ${receiptNumber}) has been confirmed! Full access to all uploaded course videos for "${courseTitle}" is now active inside My Learning.\n\nInstagram: @alphorix.trades\n`;
-  } else {
-    subject = `alphorix · Payment Could Not Be Verified (${receiptNumber})`;
-    text = `Hello ${studentName},\n\nWe could not match your payment transfer for "${courseTitle}" (Receipt: ${receiptNumber}). Please reply with your UTR/transaction screenshot or reach out on Instagram @alphorix.trades so we can assist.\n`;
+  const dedupeKey = `${toEmail.toLowerCase()}:${receiptNumber}:${statusType}`;
+  const lastSentAt = recentDecisionEmailCooldown.get(dedupeKey) || 0;
+  if (Date.now() - lastSentAt < 15_000) {
+    res.json({
+      sent: true,
+      reason: 'cooldown_recent',
+      mode: 'gmail_smtp',
+    });
+    return;
   }
 
-  const emailRes = await sendAcademyEmail({ to: toEmail, subject, text });
+  const appOrigin = resolveAppOrigin(req);
+  const rendered = buildAdminDecisionEmail({
+    statusType,
+    studentName,
+    courseTitle,
+    receiptNumber,
+    totalInr,
+    portalUrl: `${appOrigin}/?view=student`,
+  });
+
+  const emailRes = await sendAcademyEmail({
+    to: toEmail,
+    subject: rendered.subject,
+    text: rendered.text,
+    html: rendered.html,
+    emailType: `admin_decision_${statusType}`,
+  });
+  if (emailRes.sent) {
+    recentDecisionEmailCooldown.set(dedupeKey, Date.now());
+  }
   res.json({
     sent: emailRes.sent,
     reason: emailRes.reason,
@@ -1057,16 +1545,7 @@ app.post('/api/admin/notify-payment', async (req, res) => {
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
-  if (gmailTransporter && smtpState === 'ready') {
-    void gmailTransporter.verify().catch((error) => {
-      if (isSmtpAuthError(error)) {
-        smtpState = 'auth_failed';
-        console.warn(
-          'Gmail SMTP login was rejected (535-5.7.8). Use a 16-character Google App Password in GMAIL_APP_PASSWORD or use the Open Gmail compose fallback.'
-        );
-      }
-    });
-  }
+  await verifyOrRecoverGmailTransporter();
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

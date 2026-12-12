@@ -15,6 +15,7 @@ import { CourseDetailModal } from './components/CourseDetailModal';
 import { CheckoutModal } from './components/CheckoutModal';
 import { StudentDashboard, type StudentTab } from './components/StudentDashboard';
 import { AdminDashboard } from './components/AdminDashboard';
+import { AuthRegistrationModal, type AuthModalMode } from './components/AuthRegistrationModal';
 import { Footer } from './components/Footer';
 import {
   auth,
@@ -24,6 +25,7 @@ import {
 } from './firebase';
 import {
   checkIsAdmin,
+  completeAcademyRegistration,
   ensureAdminMarker,
   ensureUserProfile,
   fetchMentorshipSettings,
@@ -31,6 +33,8 @@ import {
   fetchStudentCertificates,
   fetchStudentEnrollments,
   fetchStudentOrders,
+  isStudentProfileComplete,
+  type RegistrationFormValues,
 } from './services/academyService';
 import { DEFAULT_MENTORSHIP_SETTINGS } from './data/catalogBaseline';
 import type {
@@ -42,13 +46,30 @@ import type {
   UserProfile,
 } from './types/academy';
 
+function resolveInitialView(): AppView {
+  try {
+    const viewParam = new URLSearchParams(window.location.search).get('view');
+    if (
+      viewParam === 'stages' ||
+      viewParam === 'compare' ||
+      viewParam === 'simulator' ||
+      viewParam === 'about'
+    ) {
+      return viewParam;
+    }
+  } catch {
+    // Fallback to home view
+  }
+  return 'home';
+}
+
 function AcademyApp() {
   const [authReady, setAuthReady] = React.useState(false);
   const [user, setUser] = React.useState<User | null>(null);
   const [profile, setProfile] = React.useState<UserProfile | null>(null);
   const [isAdmin, setIsAdmin] = React.useState(false);
 
-  const [activeView, setActiveView] = React.useState<AppView>('home');
+  const [activeView, setActiveView] = React.useState<AppView>(resolveInitialView);
   const [selectedStageId, setSelectedStageId] = React.useState<string>('starter');
   const [courses, setCourses] = React.useState<Course[]>([]);
   const [mentorshipSettings, setMentorshipSettings] = React.useState<MentorshipSettings>(
@@ -65,8 +86,19 @@ function AcademyApp() {
   const [studentInitialTab, setStudentInitialTab] = React.useState<StudentTab>('courses');
   const [mentorshipReelOpen, setMentorshipReelOpen] = React.useState(false);
   const [authPromptOpen, setAuthPromptOpen] = React.useState(false);
+  const [authModalMode, setAuthModalMode] = React.useState<AuthModalMode>('choose');
+  const [authBusy, setAuthBusy] = React.useState(false);
   const [postSignInCourse, setPostSignInCourse] = React.useState<Course | null>(null);
   const [authError, setAuthError] = React.useState('');
+  const [welcomeBannerMsg, setWelcomeBannerMsg] = React.useState('');
+  const explicitSignupLockRef = React.useRef(false);
+
+  const openAuthPrompt = React.useCallback((courseForEnroll: Course | null = null, initialMode: AuthModalMode = 'choose') => {
+    setPostSignInCourse(courseForEnroll);
+    setAuthModalMode(initialMode);
+    setAuthError('');
+    setAuthPromptOpen(true);
+  }, []);
 
   const loadCourses = React.useCallback(async (adminFlag: boolean) => {
     const [list, mSettings] = await Promise.all([
@@ -78,7 +110,7 @@ function AcademyApp() {
   }, []);
 
   const loadUserWorkspace = React.useCallback(
-    async (activeUser: User) => {
+    async (activeUser: User, initialDetails?: RegistrationFormValues) => {
       const resolvedEmail = resolveFirebaseUserEmail(activeUser);
       const immediateAdmin = isBootstrapAdminEmail(resolvedEmail);
       if (immediateAdmin) {
@@ -89,7 +121,8 @@ function AcademyApp() {
         ensureUserProfile(
           activeUser.uid,
           resolvedEmail,
-          activeUser.displayName || resolvedEmail.split('@')[0] || 'Student'
+          activeUser.displayName || resolvedEmail.split('@')[0] || 'Student',
+          initialDetails
         ),
         checkIsAdmin(activeUser.uid, resolvedEmail),
         fetchStudentEnrollments(activeUser.uid),
@@ -118,6 +151,7 @@ function AcademyApp() {
         setCertificates(certRes.value);
       }
       await loadCourses(finalAdmin);
+      return userProfRes.status === 'fulfilled' ? userProfRes.value : null;
     },
     [loadCourses]
   );
@@ -128,8 +162,20 @@ function AcademyApp() {
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
+        if (explicitSignupLockRef.current) {
+          return;
+        }
         try {
-          await loadUserWorkspace(nextUser);
+          const loadedProf = await loadUserWorkspace(nextUser);
+          const resolvedEmail = resolveFirebaseUserEmail(nextUser);
+          if (
+            loadedProf &&
+            !isBootstrapAdminEmail(resolvedEmail) &&
+            !isStudentProfileComplete(loadedProf)
+          ) {
+            setAuthModalMode('complete_profile');
+            setAuthPromptOpen(true);
+          }
         } catch (err) {
           console.error('Workspace load error:', err);
         }
@@ -147,19 +193,117 @@ function AcademyApp() {
     return unsub;
   }, [loadCourses, loadUserWorkspace]);
 
-  const handleGoogleSignIn = async (): Promise<User | null> => {
+  const routeAfterAuth = React.useCallback(
+    (resolvedEmail: string) => {
+      if (postSignInCourse) {
+        setEnrollCourse(postSignInCourse);
+        setPostSignInCourse(null);
+        setActiveView('enroll');
+      } else {
+        setActiveView(isBootstrapAdminEmail(resolvedEmail) ? 'admin' : 'student');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [postSignInCourse]
+  );
+
+  const handleSignUpWithGoogle = async (details: RegistrationFormValues): Promise<void> => {
     setAuthError('');
+    setAuthBusy(true);
+    explicitSignupLockRef.current = true;
     try {
       const cred = await signInWithPopup(auth, googleProvider);
+      const resolvedEmail = resolveFirebaseUserEmail(cred.user);
+      const regResult = await completeAcademyRegistration({
+        uid: cred.user.uid,
+        email: resolvedEmail,
+        details,
+        isExplicitSignup: true,
+      });
+      setProfile(regResult.profile);
+      await loadUserWorkspace(cred.user, details);
+      if (regResult.welcomeEmail.sent) {
+        setWelcomeBannerMsg(
+          `Academy account created! Welcome email sent to ${resolvedEmail}.`
+        );
+      }
       setAuthPromptOpen(false);
-      return cred.user;
+      routeAfterAuth(resolvedEmail);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google sign-in could not be completed.');
-      return null;
+      setAuthError(
+        err instanceof Error ? err.message : 'Unable to complete academy registration.'
+      );
+    } finally {
+      explicitSignupLockRef.current = false;
+      setAuthBusy(false);
     }
   };
 
+  const handleExistingSignInWithGoogle = async (): Promise<void> => {
+    setAuthError('');
+    setAuthBusy(true);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const resolvedEmail = resolveFirebaseUserEmail(cred.user);
+      const loadedProf = await loadUserWorkspace(cred.user);
+      if (
+        !isBootstrapAdminEmail(resolvedEmail) &&
+        !isStudentProfileComplete(loadedProf)
+      ) {
+        setAuthModalMode('complete_profile');
+        setAuthPromptOpen(true);
+        return;
+      }
+      setAuthPromptOpen(false);
+      routeAfterAuth(resolvedEmail);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Google sign-in could not be completed.'
+      );
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleCompleteSignedInProfile = async (
+    details: RegistrationFormValues
+  ): Promise<void> => {
+    if (!user) return;
+    setAuthError('');
+    setAuthBusy(true);
+    try {
+      const resolvedEmail = resolveFirebaseUserEmail(user);
+      const regResult = await completeAcademyRegistration({
+        uid: user.uid,
+        email: resolvedEmail,
+        details,
+        isExplicitSignup: true,
+      });
+      setProfile(regResult.profile);
+      await loadUserWorkspace(user, details);
+      if (regResult.welcomeEmail.sent) {
+        setWelcomeBannerMsg(
+          `Account details saved! Welcome email sent to ${resolvedEmail}.`
+        );
+      }
+      setAuthPromptOpen(false);
+      routeAfterAuth(resolvedEmail);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Could not save mandatory account details.'
+      );
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleGoogleSignIn = async (): Promise<User | null> => {
+    openAuthPrompt(null, 'choose');
+    return null;
+  };
+
   const handleSignOut = async () => {
+    setWelcomeBannerMsg('');
     await signOut(auth);
     setActiveView('home');
   };
@@ -197,8 +341,7 @@ function AcademyApp() {
   const handleOpenStudentMessages = () => {
     setDetailCourse(null);
     if (!user) {
-      setPostSignInCourse(null);
-      setAuthPromptOpen(true);
+      openAuthPrompt(null, 'choose');
       return;
     }
     setStudentInitialTab('messages');
@@ -213,8 +356,7 @@ function AcademyApp() {
       return;
     }
     if (!user) {
-      setPostSignInCourse(course);
-      setAuthPromptOpen(true);
+      openAuthPrompt(course, 'choose');
       return;
     }
     setEnrollCourse(course);
@@ -250,8 +392,7 @@ function AcademyApp() {
 
   const handlePrimaryHeaderAction = () => {
     if (!user) {
-      setPostSignInCourse(null);
-      setAuthPromptOpen(true);
+      openAuthPrompt(null, 'choose');
       return;
     }
     if (activeView === 'student') {
@@ -402,10 +543,7 @@ function AcademyApp() {
             onOpenSimulator={handleOpenSimulator}
             onOpenAbout={handleOpenAbout}
             onOpenStudentMessages={handleOpenStudentMessages}
-            onRequestSignIn={() => {
-              setPostSignInCourse(null);
-              setAuthPromptOpen(true);
-            }}
+            onRequestSignIn={() => openAuthPrompt(null, 'choose')}
             onSelectCourse={(c) => setDetailCourse(c)}
             onOpenLearning={handleOpenLearning}
           />
@@ -439,6 +577,7 @@ function AcademyApp() {
       <CheckoutModal
         course={checkoutCourse}
         user={user}
+        profile={profile}
         mentorshipSettings={mentorshipSettings}
         existingEnrollmentStatus={
           checkoutCourse
@@ -468,67 +607,38 @@ function AcademyApp() {
         onCompareStages={handleOpenCompare}
       />
 
-      {authPromptOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md bg-[#0B1222] border border-white/10 rounded-xl p-6 sm:p-8 space-y-5">
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-emerald-400">
-                Step 01 · Student Registration
-              </div>
-              <h2 className="font-display text-xl font-semibold text-white">
-                Sign In to Your Account
-              </h2>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                {postSignInCourse
-                  ? `Authenticate with Google to register your student profile. Your Enrollment Page for ${postSignInCourse.title} will open prior to payment.`
-                  : 'Authenticate with Google to register your student account and access the learning portal.'}
-              </p>
-            </div>
-
-            {authError && (
-              <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
-                {authError}
-              </div>
-            )}
-
-            <div className="flex flex-col gap-3">
-              <button
-                type="button"
-                onClick={async () => {
-                  const signedInUser = await handleGoogleSignIn();
-                  if (signedInUser) {
-                    const email = resolveFirebaseUserEmail(signedInUser);
-                    if (postSignInCourse) {
-                      setEnrollCourse(postSignInCourse);
-                      setPostSignInCourse(null);
-                      setActiveView('enroll');
-                    } else {
-                      setActiveView(isBootstrapAdminEmail(email) ? 'admin' : 'student');
-                    }
-                  }
-                }}
-                className="w-full py-3 px-4 bg-white hover:bg-slate-200 text-slate-950 text-sm font-semibold rounded-lg transition-colors"
-              >
-                Continue with Google
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPostSignInCourse(null);
-                  setAuthPromptOpen(false);
-                }}
-                className="w-full py-2.5 px-4 border border-white/15 hover:bg-white/5 text-slate-300 text-xs font-medium rounded-lg"
-              >
-                Return to Website
-              </button>
-            </div>
-          </div>
+      {welcomeBannerMsg && (
+        <div className="fixed bottom-4 right-4 z-40 max-w-md bg-[#0B1222] border border-emerald-500/45 rounded-xl px-4 py-3 shadow-2xl flex items-start gap-3 text-xs text-emerald-100">
+          <div className="flex-1 leading-relaxed">{welcomeBannerMsg}</div>
+          <button
+            type="button"
+            onClick={() => setWelcomeBannerMsg('')}
+            className="text-slate-400 hover:text-white font-mono text-xs shrink-0"
+            aria-label="Dismiss welcome notice"
+          >
+            ✕
+          </button>
         </div>
       )}
+
+      <AuthRegistrationModal
+        open={authPromptOpen}
+        mode={authModalMode}
+        onModeChange={setAuthModalMode}
+        postSignInCourse={postSignInCourse}
+        signedInEmail={user ? resolveFirebaseUserEmail(user) : ''}
+        initialProfile={profile}
+        busy={authBusy}
+        errorMsg={authError}
+        onClearError={() => setAuthError('')}
+        onSignUpWithGoogle={handleSignUpWithGoogle}
+        onExistingSignInWithGoogle={handleExistingSignInWithGoogle}
+        onCompleteSignedInProfile={handleCompleteSignedInProfile}
+        onClose={() => {
+          setPostSignInCourse(null);
+          setAuthPromptOpen(false);
+        }}
+      />
     </div>
   );
 }

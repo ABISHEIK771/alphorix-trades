@@ -1021,22 +1021,30 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">City (Optional)</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  City <span className="text-rose-400">*</span>
+                </label>
                 <input
                   type="text"
+                  required
+                  minLength={2}
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
-                  placeholder="Optional"
+                  placeholder="Enter your city"
                   className="w-full px-3.5 py-2.5 bg-[#060911] border border-white/15 rounded-lg text-sm text-white"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">Address (Optional)</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Complete Address <span className="text-rose-400">*</span>
+                </label>
                 <textarea
                   rows={2}
+                  required
+                  minLength={8}
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
-                  placeholder="Street / Locality / Postal Code (Optional)"
+                  placeholder="House / Flat No., Street, Locality, State & PIN / Postal Code"
                   className="w-full px-3.5 py-2.5 bg-[#060911] border border-white/15 rounded-lg text-sm text-white"
                 />
               </div>

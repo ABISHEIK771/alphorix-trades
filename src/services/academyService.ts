@@ -39,30 +39,60 @@ import type {
   UserProfile,
 } from '../types/academy';
 
+export interface RegistrationFormValues {
+  displayName: string;
+  countryCode: string;
+  phone: string;
+  city: string;
+  address: string;
+  experienceLevel: 'Beginner' | 'Intermediate' | 'Advanced';
+}
+
+export function isStudentProfileComplete(profile: UserProfile | null): boolean {
+  if (!profile) return false;
+  if (profile.role === 'admin' || isBootstrapAdminEmail(profile.email)) return true;
+  const phoneDigits = (profile.phone || '').replace(/\D/g, '').length;
+  return (
+    (profile.displayName || '').trim().length >= 2 &&
+    phoneDigits >= 7 &&
+    (profile.city || '').trim().length >= 2 &&
+    (profile.address || '').trim().length >= 8
+  );
+}
+
 export async function ensureUserProfile(
   uid: string,
   email: string,
-  displayName: string
+  displayName: string,
+  initialDetails?: RegistrationFormValues
 ): Promise<UserProfile> {
   const path = `users/${uid}`;
   try {
     const ref = doc(db, 'users', uid);
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      return snap.data() as UserProfile;
+      const existingProfile = snap.data() as UserProfile;
+      if (initialDetails) {
+        await updateStudentProfile(uid, initialDetails);
+        const updatedSnap = await getDoc(ref);
+        return (updatedSnap.exists() ? updatedSnap.data() : { ...existingProfile, ...initialDetails }) as UserProfile;
+      }
+      return existingProfile;
     }
 
-    const cleanName = (displayName || email.split('@')[0] || 'Student').trim().slice(0, 80) || 'Student';
+    const cleanName =
+      ((initialDetails?.displayName || displayName || email.split('@')[0] || 'Student').trim().slice(0, 80)) ||
+      'Student';
     const cleanEmail = (email.trim() || `${uid.slice(0, 8)}@alphorix.local`).slice(0, 120);
     const newProfile: UserProfile = {
       uid,
       displayName: cleanName,
       email: cleanEmail,
-      countryCode: '+91',
-      phone: '',
-      city: '',
-      address: '',
-      experienceLevel: 'Beginner',
+      countryCode: (initialDetails?.countryCode || '+91').trim().slice(0, 10),
+      phone: (initialDetails?.phone || '').trim().slice(0, 20),
+      city: (initialDetails?.city || '').trim().slice(0, 60),
+      address: (initialDetails?.address || '').trim().slice(0, 240),
+      experienceLevel: initialDetails?.experienceLevel || 'Beginner',
       role: 'student',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -74,6 +104,39 @@ export async function ensureUserProfile(
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+export async function completeAcademyRegistration(params: {
+  uid: string;
+  email: string;
+  details: RegistrationFormValues;
+  isExplicitSignup?: boolean;
+}): Promise<{
+  profile: UserProfile;
+  welcomeEmail: { sent: boolean; alreadySent?: boolean; reason?: string | null; recipientHint?: string };
+}> {
+  const profile = await ensureUserProfile(
+    params.uid,
+    params.email,
+    params.details.displayName,
+    params.details
+  );
+
+  if (isBootstrapAdminEmail(params.email)) {
+    return {
+      profile,
+      welcomeEmail: { sent: false, reason: 'admin_skipped' },
+    };
+  }
+
+  const welcomeEmail = await triggerAutomatedWelcomeEmail(
+    params.details.displayName.trim() || profile.displayName,
+    Boolean(params.isExplicitSignup)
+  );
+  if ((welcomeEmail.sent || welcomeEmail.alreadySent) && typeof window !== 'undefined') {
+    window.localStorage.setItem(`alphorix_welcome_sent_${params.uid}`, '1');
+  }
+  return { profile, welcomeEmail };
 }
 
 export async function updateStudentProfile(
@@ -986,6 +1049,23 @@ export async function adminLaunchResetWebsite(): Promise<{
 
 export type PaymentEmailStatus = 'unconfigured' | 'ready' | 'auth_failed';
 
+export interface AdminEmailDiagnostics {
+  emailStatus: PaymentEmailStatus;
+  hasGmailUser: boolean;
+  gmailUserHint: string;
+  gmailPassLength: number;
+  hasResend: boolean;
+  lastError: string | null;
+  welcomeSentCount?: number;
+  recentLogs?: Array<{
+    timestamp: string;
+    emailType: string;
+    toHint: string;
+    sent: boolean;
+    detail: string;
+  }>;
+}
+
 export async function fetchPaymentEmailStatus(): Promise<PaymentEmailStatus> {
   try {
     const res = await fetch('/api/payments/config');
@@ -994,6 +1074,97 @@ export async function fetchPaymentEmailStatus(): Promise<PaymentEmailStatus> {
     return data.emailStatus || 'unconfigured';
   } catch {
     return 'unconfigured';
+  }
+}
+
+export async function fetchAdminEmailDiagnostics(): Promise<AdminEmailDiagnostics | null> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return null;
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/admin/email-diagnostics', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as AdminEmailDiagnostics;
+  } catch {
+    return null;
+  }
+}
+
+export async function adminSendTestEmail(toEmail: string): Promise<{
+  sent: boolean;
+  reason?: string | null;
+  detail?: string;
+  emailStatus?: PaymentEmailStatus;
+}> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return { sent: false, detail: 'Please sign in as admin first.' };
+  }
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/admin/test-email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ toEmail }),
+    });
+    const data = (await res.json()) as {
+      sent?: boolean;
+      reason?: string | null;
+      detail?: string;
+      error?: string;
+      emailStatus?: PaymentEmailStatus;
+    };
+    if (!res.ok) {
+      return { sent: false, detail: data.error || 'Could not run email test.' };
+    }
+    return {
+      sent: Boolean(data.sent),
+      reason: data.reason,
+      detail: data.detail,
+      emailStatus: data.emailStatus,
+    };
+  } catch {
+    return { sent: false, detail: 'Network error while testing email delivery.' };
+  }
+}
+
+export async function triggerAutomatedWelcomeEmail(
+  studentName: string,
+  isExplicitSignup = false
+): Promise<{
+  sent: boolean;
+  alreadySent?: boolean;
+  reason?: string | null;
+  recipientHint?: string;
+}> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return { sent: false, reason: 'not_signed_in' };
+  }
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/email/welcome', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ studentName, isExplicitSignup }),
+    });
+    if (!res.ok) return { sent: false, reason: 'request_failed' };
+    return (await res.json()) as {
+      sent: boolean;
+      alreadySent?: boolean;
+      reason?: string | null;
+      recipientHint?: string;
+    };
+  } catch {
+    return { sent: false, reason: 'network_error' };
   }
 }
 
