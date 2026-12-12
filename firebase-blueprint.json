@@ -1,0 +1,443 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Registered academy student or administrator profile.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 120 },
+        "countryCode": { "type": "string", "minLength": 0, "maxLength": 10 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "city": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "address": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "experienceLevel": { "type": "string", "enum": ["Beginner", "Intermediate", "Advanced"] },
+        "role": { "type": "string", "enum": ["student", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "phone", "city", "experienceLevel", "role", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted administrator marker document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Publicly browsable trading course catalog record (excluding protected lessons).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "subtitle": { "type": "string", "minLength": 3, "maxLength": 220 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "description": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "difficulty": { "type": "string", "enum": ["Beginner", "Intermediate", "Advanced", "All Levels"] },
+        "durationHours": { "type": "number" },
+        "lessonCount": { "type": "integer" },
+        "priceInr": { "type": "integer" },
+        "originalPriceInr": { "type": "integer" },
+        "thumbnailUrl": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "svgMotif": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "instructorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "instructorTitle": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "instructorBio": { "type": "string", "minLength": 10, "maxLength": 600 },
+        "curriculumPreview": { "type": "array" },
+        "outcomes": { "type": "array" },
+        "published": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "subtitle",
+        "category",
+        "description",
+        "difficulty",
+        "durationHours",
+        "lessonCount",
+        "priceInr",
+        "originalPriceInr",
+        "thumbnailUrl",
+        "svgMotif",
+        "instructorName",
+        "instructorTitle",
+        "instructorBio",
+        "curriculumPreview",
+        "outcomes",
+        "published",
+        "featured",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Lesson": {
+      "title": "Lesson",
+      "description": "Protected lesson content, video URL, study notes, and downloadable resources stored under a course.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moduleTitle": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "orderIndex": { "type": "integer" },
+        "durationMinutes": { "type": "integer" },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 1500 },
+        "keyPoints": { "type": "array" },
+        "videoUrl": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "resourceTitle": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "resourceContent": { "type": "string", "minLength": 0, "maxLength": 8000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "courseId",
+        "moduleTitle",
+        "title",
+        "orderIndex",
+        "durationMinutes",
+        "summary",
+        "keyPoints",
+        "videoUrl",
+        "resourceTitle",
+        "resourceContent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Promotional discount coupon configuration.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "discountType": { "type": "string", "enum": ["percent", "flat"] },
+        "discountValue": { "type": "integer" },
+        "minOrderInr": { "type": "integer" },
+        "maxDiscountInr": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "description": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "usedCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "discountType", "discountValue", "minOrderInr", "maxDiscountInr", "active", "description", "usedCount", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Verified INR course purchase order and receipt metadata.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 120 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "courseId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseTitle": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "subtotalInr": { "type": "integer" },
+        "discountInr": { "type": "integer" },
+        "gstInr": { "type": "integer" },
+        "totalInr": { "type": "integer" },
+        "couponCode": { "type": "string", "minLength": 0, "maxLength": 24 },
+        "paymentMethod": { "type": "string", "enum": ["UPI", "Card", "NetBanking", "Wallet"] },
+        "paymentGateway": { "type": "string", "enum": ["razorpay", "sandbox_hmac", "manual_upi"] },
+        "gatewayOrderId": { "type": "string", "minLength": 4, "maxLength": 80 },
+        "gatewayPaymentId": { "type": "string", "minLength": 4, "maxLength": 80 },
+        "payerUpiId": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "verificationSignature": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "paid", "refunded", "rejected"] },
+        "receiptNumber": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderId",
+        "userId",
+        "userEmail",
+        "userName",
+        "courseId",
+        "courseTitle",
+        "subtotalInr",
+        "discountInr",
+        "gstInr",
+        "totalInr",
+        "couponCode",
+        "paymentMethod",
+        "paymentGateway",
+        "gatewayOrderId",
+        "gatewayPaymentId",
+        "verificationSignature",
+        "status",
+        "receiptNumber",
+        "createdAt"
+      ]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Verified student enrollment linking a student to a paid course and tracking lesson progress.",
+      "type": "object",
+      "properties": {
+        "enrollmentId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "userEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 120 },
+        "courseId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseTitle": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "orderId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "completedLessonIds": { "type": "array" },
+        "progressPercent": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "active", "completed", "revoked"] },
+        "certificateId": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "enrolledAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "enrollmentId",
+        "userId",
+        "userName",
+        "userEmail",
+        "courseId",
+        "courseTitle",
+        "orderId",
+        "completedLessonIds",
+        "progressPercent",
+        "status",
+        "certificateId",
+        "enrolledAt",
+        "updatedAt"
+      ]
+    },
+    "Certificate": {
+      "title": "Certificate",
+      "description": "Verifiable completion certificate earned after reaching 100% progress in an enrolled course.",
+      "type": "object",
+      "properties": {
+        "certificateId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "courseId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseTitle": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "instructorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "certificateType": { "type": "string", "enum": ["completion", "mentorship_joining", "mentorship_bill"] },
+        "issuedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["certificateId", "userId", "studentName", "courseId", "courseTitle", "instructorName", "issuedAt"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Homepage advisory and curriculum consultation inquiry.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 20 },
+        "topic": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "message": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "phone", "topic", "message", "createdAt"]
+    },
+    "PaymentSettings": {
+      "title": "PaymentSettings",
+      "description": "Administrator-configured UPI and bank transfer payment instructions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "payeeName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "upiId": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "bankName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "accountNumber": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "ifscCode": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "instructions": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "qrCodeUrl": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "payeeName", "upiId", "bankName", "accountNumber", "ifscCode", "instructions", "updatedAt"]
+    },
+    "MentorshipSettings": {
+      "title": "MentorshipSettings",
+      "description": "Mentorship 10-slot batch capacity, closed state, and WhatsApp group link configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "batchNumber": { "type": "integer" },
+        "batchSlotSize": { "type": "integer" },
+        "totalCapacity": { "type": "integer" },
+        "filledSlots": { "type": "integer" },
+        "manuallyClosed": { "type": "boolean" },
+        "whatsappGroupLink": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "batchNumber", "batchSlotSize", "totalCapacity", "filledSlots", "manuallyClosed", "whatsappGroupLink", "updatedAt"]
+    },
+    "FreeVideo": {
+      "title": "FreeVideo",
+      "description": "Publicly accessible free educational video published by administrators for prospective students.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "videoUrl": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "durationLabel": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "published": { "type": "boolean" },
+        "orderIndex": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "description", "videoUrl", "durationLabel", "published", "orderIndex", "createdAt", "updatedAt"]
+    },
+    "AdminDevice": {
+      "title": "AdminDevice",
+      "description": "Authorized device registration for alphorix administrator access (up to 6 devices).",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 120 },
+        "deviceLabel": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "registeredAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "adminUid", "adminEmail", "deviceLabel", "registeredAt", "lastActiveAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Direct inquiry or support message sent from a registered student to alphorix administration, including admin replies.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "userEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 120 },
+        "countryCode": { "type": "string", "minLength": 0, "maxLength": 10 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "courseId": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "topic": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["new", "replied", "resolved"] },
+        "adminReply": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "repliedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userName", "userEmail", "countryCode", "phone", "courseId", "topic", "subject", "message", "status", "adminReply", "createdAt", "updatedAt"]
+    },
+    "TradingJournalEntry": {
+      "title": "TradingJournalEntry",
+      "description": "Private student trading journal and calendar execution record owned by the signed-in student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tradeDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "symbol": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "session": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "direction": { "type": "string", "enum": ["Long", "Short", "Study"] },
+        "setupConcept": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entryPrice": { "type": "string", "minLength": 0, "maxLength": 24 },
+        "stopLoss": { "type": "string", "minLength": 0, "maxLength": 24 },
+        "takeProfit": { "type": "string", "minLength": 0, "maxLength": 24 },
+        "rMultiple": { "type": "number" },
+        "pnlAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR", "USD"] },
+        "outcome": { "type": "string", "enum": ["Win", "Loss", "Breakeven", "Study"] },
+        "followedRules": { "type": "boolean" },
+        "emotion": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "tradeDate",
+        "symbol",
+        "session",
+        "direction",
+        "setupConcept",
+        "entryPrice",
+        "stopLoss",
+        "takeProfit",
+        "rMultiple",
+        "pnlAmount",
+        "currency",
+        "outcome",
+        "followedRules",
+        "emotion",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Student and admin profile records, strictly owner or admin accessible."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Explicit administrator membership documents."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "Trading course catalog metadata and public syllabus preview."
+    },
+    "/courses/{courseId}/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/Lesson" },
+      "description": "Protected lesson content accessible only to enrolled students and admins."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Discount coupons managed by admins and validated by coupon ID."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Verified INR course purchase ledger."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/Enrollment" },
+      "description": "Student enrollments keyed by {userId}_{courseId}."
+    },
+    "/certificates/{certificateId}": {
+      "schema": { "$ref": "#/entities/Certificate" },
+      "description": "Issued completion certificates verifiable by ID."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "Advisory callback requests from prospective students."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PaymentSettings" },
+      "description": "Administrator payment details configuration."
+    },
+    "/freeVideos/{videoId}": {
+      "schema": { "$ref": "#/entities/FreeVideo" },
+      "description": "Publicly readable concept videos uploaded or linked by admins."
+    },
+    "/adminDevices/{deviceId}": {
+      "schema": { "$ref": "#/entities/AdminDevice" },
+      "description": "Authorized admin device slots restricted to alphorix.trade@gmail.com (max 6 devices)."
+    },
+    "/supportMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Student-to-admin messages and administrator replies, strictly owner or admin accessible."
+    },
+    "/tradingJournal/{entryId}": {
+      "schema": { "$ref": "#/entities/TradingJournalEntry" },
+      "description": "Private student trading journal calendar records, strictly accessible to the owning student or admin."
+    }
+  }
+}

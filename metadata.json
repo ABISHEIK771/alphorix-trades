@@ -1,0 +1,8 @@
+{
+  "name": "Crestline Trading Academy",
+  "description": "Trading academy by abisheik and sudhan built on 3 years of real trading experience, focused on ICT concepts, liquidity, and risk management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

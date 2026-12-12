@@ -1,0 +1,1461 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { BASELINE_COUPONS } from '../data/baselinePricing';
+import {
+  BASELINE_COURSES,
+  BASELINE_LESSONS_BY_COURSE,
+  DEFAULT_MENTORSHIP_SETTINGS,
+  DEFAULT_PAYMENT_SETTINGS,
+} from '../data/catalogBaseline';
+import { auth, db, handleFirestoreError, isBootstrapAdminEmail, MAX_ADMIN_DEVICES, OperationType } from '../firebase';
+import type {
+  AdminDevice,
+  CertificateRecord,
+  Coupon,
+  Course,
+  Enrollment,
+  FreeVideo,
+  LeadInquiry,
+  Lesson,
+  MentorshipSettings,
+  OrderRecord,
+  PaymentMethod,
+  PaymentSettings,
+  SupportMessage,
+  TradingJournalEntry,
+  UserProfile,
+} from '../types/academy';
+
+export async function ensureUserProfile(
+  uid: string,
+  email: string,
+  displayName: string
+): Promise<UserProfile> {
+  const path = `users/${uid}`;
+  try {
+    const ref = doc(db, 'users', uid);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      return snap.data() as UserProfile;
+    }
+
+    const cleanName = (displayName || email.split('@')[0] || 'Student').trim().slice(0, 80) || 'Student';
+    const cleanEmail = (email.trim() || `${uid.slice(0, 8)}@alphorix.local`).slice(0, 120);
+    const newProfile: UserProfile = {
+      uid,
+      displayName: cleanName,
+      email: cleanEmail,
+      countryCode: '+91',
+      phone: '',
+      city: '',
+      address: '',
+      experienceLevel: 'Beginner',
+      role: 'student',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(ref, newProfile);
+    const createdSnap = await getDoc(ref);
+    return (createdSnap.exists() ? createdSnap.data() : newProfile) as UserProfile;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateStudentProfile(
+  uid: string,
+  updates: Pick<UserProfile, 'displayName' | 'countryCode' | 'phone' | 'city' | 'address' | 'experienceLevel'>
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      displayName: updates.displayName.trim().slice(0, 80),
+      countryCode: (updates.countryCode || '+91').trim().slice(0, 10),
+      phone: updates.phone.trim().slice(0, 20),
+      city: updates.city.trim().slice(0, 60),
+      address: (updates.address || '').trim().slice(0, 240),
+      experienceLevel: updates.experienceLevel,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function checkIsAdmin(_uid: string, email: string | null): Promise<boolean> {
+  return isBootstrapAdminEmail(email);
+}
+
+export async function ensureAdminMarker(uid: string, email: string): Promise<void> {
+  if (!isBootstrapAdminEmail(email)) return;
+  try {
+    const ref = doc(db, 'admins', uid);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid,
+        email: email.trim().toLowerCase().slice(0, 120),
+        grantedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Bootstrap admin email rules remain active even if marker write fails
+  }
+}
+
+export async function fetchPublishedCourses(includeUnpublished = false): Promise<Course[]> {
+  try {
+    const q = includeUnpublished
+      ? query(collection(db, 'courses'), limit(50))
+      : query(collection(db, 'courses'), where('published', '==', true), limit(50));
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      return includeUnpublished ? BASELINE_COURSES : BASELINE_COURSES.filter((c) => c.published);
+    }
+    const fsCourses = snap.docs.map((d) => d.data() as Course);
+    const seen = new Set(fsCourses.map((c) => c.id));
+    const missing = BASELINE_COURSES.filter((c) => !seen.has(c.id) && (includeUnpublished || c.published));
+    return [...fsCourses, ...missing].sort((a, b) => a.priceInr - b.priceInr);
+  } catch (error) {
+    // Public fallback only if Firestore has not been seeded yet or offline
+    if (error instanceof Error && error.message.includes('permission')) {
+      handleFirestoreError(error, OperationType.LIST, 'courses');
+    }
+    return BASELINE_COURSES;
+  }
+}
+
+export async function fetchCourseLessons(courseId: string): Promise<Lesson[]> {
+  const path = `courses/${courseId}/lessons`;
+  try {
+    const q = query(collection(db, 'courses', courseId, 'lessons'), orderBy('orderIndex', 'asc'), limit(100));
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      return snap.docs.map((d) => d.data() as Lesson);
+    }
+    return BASELINE_LESSONS_BY_COURSE[courseId] || [];
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchStudentEnrollments(uid: string): Promise<Enrollment[]> {
+  const path = 'enrollments';
+  try {
+    const q = query(collection(db, 'enrollments'), where('userId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as Enrollment);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchStudentOrders(uid: string): Promise<OrderRecord[]> {
+  const path = 'orders';
+  try {
+    const q = query(collection(db, 'orders'), where('userId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as OrderRecord);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchStudentCertificates(uid: string): Promise<CertificateRecord[]> {
+  const path = 'certificates';
+  try {
+    const q = query(collection(db, 'certificates'), where('userId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as CertificateRecord);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function verifyCertificateById(certificateId: string): Promise<CertificateRecord | null> {
+  const clean = certificateId.trim();
+  if (!/^[a-zA-Z0-9_-]{4,128}$/.test(clean)) return null;
+  const path = `certificates/${clean}`;
+  try {
+    const snap = await getDoc(doc(db, 'certificates', clean));
+    return snap.exists() ? (snap.data() as CertificateRecord) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchPaymentSettings(): Promise<PaymentSettings> {
+  const path = 'settings/payment';
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'payment'));
+    if (snap.exists()) {
+      return {
+        ...DEFAULT_PAYMENT_SETTINGS,
+        ...(snap.data() as PaymentSettings),
+      };
+    }
+    return DEFAULT_PAYMENT_SETTINGS;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('permission')) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+    return DEFAULT_PAYMENT_SETTINGS;
+  }
+}
+
+export async function adminSavePaymentSettings(
+  settings: Omit<PaymentSettings, 'id' | 'updatedAt'>
+): Promise<void> {
+  const path = 'settings/payment';
+  try {
+    await setDoc(doc(db, 'settings', 'payment'), {
+      id: 'payment',
+      payeeName: settings.payeeName.trim().slice(0, 80) || 'alphorix',
+      upiId: settings.upiId.trim().slice(0, 100),
+      bankName: settings.bankName.trim().slice(0, 80),
+      accountNumber: settings.accountNumber.trim().slice(0, 40),
+      ifscCode: settings.ifscCode.trim().slice(0, 20),
+      instructions: settings.instructions.trim().slice(0, 500),
+      qrCodeUrl: (settings.qrCodeUrl || '').trim().slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function uploadPaymentQrImage(file: File): Promise<string> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in with your administrator account before uploading a QR image.');
+  }
+  const idToken = await currentUser.getIdToken();
+  const res = await fetch('/api/admin/upload-image', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'Content-Type': file.type || 'application/octet-stream',
+      'X-Filename': file.name.replace(/[^\w.\-]/g, '_').slice(0, 120),
+    },
+    body: file,
+  });
+  const data = (await res.json()) as { url?: string; error?: string };
+  if (!res.ok || !data.url) {
+    throw new Error(data.error || 'Failed to upload QR code image.');
+  }
+  return data.url;
+}
+
+export async function fetchMentorshipSettings(): Promise<MentorshipSettings> {
+  const path = 'settings/mentorship';
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'mentorship'));
+    if (snap.exists()) {
+      return {
+        ...DEFAULT_MENTORSHIP_SETTINGS,
+        ...(snap.data() as MentorshipSettings),
+      };
+    }
+    return DEFAULT_MENTORSHIP_SETTINGS;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('permission')) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+    return DEFAULT_MENTORSHIP_SETTINGS;
+  }
+}
+
+export async function adminSaveMentorshipSettings(
+  settings: Omit<MentorshipSettings, 'id' | 'updatedAt'>
+): Promise<void> {
+  const path = 'settings/mentorship';
+  try {
+    await setDoc(doc(db, 'settings', 'mentorship'), {
+      id: 'mentorship',
+      batchNumber: Math.max(1, Math.round(settings.batchNumber)),
+      batchSlotSize: Math.max(1, Math.round(settings.batchSlotSize || 10)),
+      totalCapacity: Math.max(0, Math.round(settings.totalCapacity)),
+      filledSlots: Math.max(0, Math.round(settings.filledSlots)),
+      manuallyClosed: Boolean(settings.manuallyClosed),
+      whatsappGroupLink: settings.whatsappGroupLink.trim().slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncMentorshipFilledSlotsFromEnrollments(): Promise<number> {
+  const path = 'settings/mentorship';
+  try {
+    const [enrSnap, mentorSnap] = await Promise.all([
+      getDocs(query(collection(db, 'enrollments'), where('courseId', '==', 'mentorship'), limit(500))),
+      getDoc(doc(db, 'settings', 'mentorship')),
+    ]);
+    const activeCount = enrSnap.docs.filter((d) => {
+      const status = (d.data() as Enrollment).status;
+      return status === 'pending' || status === 'active' || status === 'completed';
+    }).length;
+    const current = mentorSnap.exists()
+      ? (mentorSnap.data() as MentorshipSettings)
+      : DEFAULT_MENTORSHIP_SETTINGS;
+
+    await setDoc(doc(db, 'settings', 'mentorship'), {
+      id: 'mentorship',
+      batchNumber: Math.max(1, current.batchNumber || 1),
+      batchSlotSize: Math.max(1, current.batchSlotSize || 10),
+      totalCapacity: Math.max(10, current.totalCapacity ?? 10),
+      filledSlots: activeCount,
+      manuallyClosed: Boolean(current.manuallyClosed),
+      whatsappGroupLink: (current.whatsappGroupLink || '').slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+    return activeCount;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function adminLaunchNextMentorshipBatch(
+  current: MentorshipSettings
+): Promise<MentorshipSettings> {
+  const slotSize = Math.max(1, Math.round(current.batchSlotSize || 10));
+  const nextBatchNumber = Math.max(1, Math.round(current.batchNumber || 1)) + 1;
+  const baseCapacity = Math.max(current.totalCapacity || 0, current.filledSlots || 0);
+  const nextTotalCapacity = baseCapacity + slotSize;
+
+  await adminSaveMentorshipSettings({
+    batchNumber: nextBatchNumber,
+    batchSlotSize: slotSize,
+    totalCapacity: nextTotalCapacity,
+    filledSlots: current.filledSlots,
+    manuallyClosed: false,
+    whatsappGroupLink: current.whatsappGroupLink || '',
+  });
+
+  return {
+    id: 'mentorship',
+    batchNumber: nextBatchNumber,
+    batchSlotSize: slotSize,
+    totalCapacity: nextTotalCapacity,
+    filledSlots: current.filledSlots,
+    manuallyClosed: false,
+    whatsappGroupLink: current.whatsappGroupLink || '',
+  };
+}
+
+export async function commitVerifiedOrderAndEnrollment(params: {
+  userId: string;
+  userName: string;
+  userEmail: string;
+  courseId: string;
+  courseTitle: string;
+  orderId: string;
+  receiptNumber: string;
+  subtotalInr: number;
+  discountInr: number;
+  gstInr: number;
+  totalInr: number;
+  couponCode: string;
+  paymentMethod: PaymentMethod;
+  paymentGateway: 'razorpay' | 'sandbox_hmac' | 'manual_upi';
+  gatewayOrderId: string;
+  gatewayPaymentId: string;
+  payerUpiId?: string;
+  verificationSignature: string;
+}): Promise<{ order: OrderRecord; enrollment: Enrollment }> {
+  const enrollmentId = `${params.userId}_${params.courseId}`;
+  const path = `orders/${params.orderId}`;
+
+  try {
+    const batch = writeBatch(db);
+    const orderDoc: OrderRecord = {
+      orderId: params.orderId,
+      userId: params.userId,
+      userEmail: params.userEmail.slice(0, 120),
+      userName: params.userName.slice(0, 80) || 'Student',
+      courseId: params.courseId,
+      courseTitle: params.courseTitle.slice(0, 120),
+      subtotalInr: Math.round(params.subtotalInr),
+      discountInr: Math.round(params.discountInr),
+      gstInr: Math.round(params.gstInr),
+      totalInr: Math.round(params.totalInr),
+      couponCode: params.couponCode.slice(0, 24),
+      paymentMethod: params.paymentMethod,
+      paymentGateway: params.paymentGateway,
+      gatewayOrderId: params.gatewayOrderId.slice(0, 80),
+      gatewayPaymentId: params.gatewayPaymentId.slice(0, 80),
+      payerUpiId: (params.payerUpiId || '').trim().slice(0, 100),
+      verificationSignature: params.verificationSignature.slice(0, 128),
+      status: 'pending',
+      receiptNumber: params.receiptNumber.slice(0, 40),
+      createdAt: serverTimestamp(),
+    };
+
+    const enrollmentDoc: Enrollment = {
+      enrollmentId,
+      userId: params.userId,
+      userName: params.userName.slice(0, 80) || 'Student',
+      userEmail: params.userEmail.slice(0, 120),
+      courseId: params.courseId,
+      courseTitle: params.courseTitle.slice(0, 120),
+      orderId: params.orderId,
+      completedLessonIds: [],
+      progressPercent: 0,
+      status: 'pending',
+      certificateId: '',
+      enrolledAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    batch.set(doc(db, 'orders', params.orderId), orderDoc);
+    batch.set(doc(db, 'enrollments', enrollmentId), enrollmentDoc);
+
+    if (params.courseId === 'mentorship') {
+      const mentorRef = doc(db, 'settings', 'mentorship');
+      const mentorSnap = await getDoc(mentorRef);
+      if (mentorSnap.exists()) {
+        const m = mentorSnap.data() as MentorshipSettings;
+        if (m.manuallyClosed || m.filledSlots >= m.totalCapacity) {
+          throw new Error(
+            `Mentorship Batch ${m.batchNumber} (${m.totalCapacity} slots) is full and closed.`
+          );
+        }
+        batch.update(mentorRef, {
+          filledSlots: m.filledSlots + 1,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(mentorRef, {
+          id: 'mentorship',
+          batchNumber: 1,
+          batchSlotSize: 10,
+          totalCapacity: 10,
+          filledSlots: 1,
+          manuallyClosed: false,
+          whatsappGroupLink: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    await batch.commit();
+
+    return { order: orderDoc, enrollment: enrollmentDoc };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function toggleLessonProgress(params: {
+  enrollment: Enrollment;
+  lessonId: string;
+  totalLessons: number;
+  studentName?: string;
+  instructorName?: string;
+}): Promise<{ progressPercent: number; status: 'active' | 'completed'; certificateId: string }> {
+  const { enrollment, lessonId, totalLessons } = params;
+  const exists = enrollment.completedLessonIds.includes(lessonId);
+  const nextIds = exists
+    ? enrollment.completedLessonIds.filter((id) => id !== lessonId)
+    : [...enrollment.completedLessonIds, lessonId];
+
+  const count = Math.max(1, totalLessons);
+  const progressPercent = Math.min(100, Math.round((nextIds.length / count) * 100));
+  const isNowCompleted = progressPercent === 100;
+  const nextStatus: 'active' | 'completed' =
+    enrollment.status === 'completed' || isNowCompleted ? 'completed' : 'active';
+
+  const enrollmentPath = `enrollments/${enrollment.enrollmentId}`;
+
+  try {
+    await updateDoc(doc(db, 'enrollments', enrollment.enrollmentId), {
+      completedLessonIds: nextIds.slice(0, 100),
+      progressPercent,
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+
+    return { progressPercent, status: nextStatus, certificateId: enrollment.certificateId };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, enrollmentPath);
+  }
+}
+
+export async function submitLeadInquiry(lead: Omit<LeadInquiry, 'createdAt' | 'id'>): Promise<void> {
+  const leadId = `lead_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `leads/${leadId}`;
+  try {
+    await setDoc(doc(db, 'leads', leadId), {
+      name: lead.name.trim().slice(0, 80),
+      email: lead.email.trim().slice(0, 120),
+      phone: lead.phone.trim().slice(0, 20),
+      topic: lead.topic.trim().slice(0, 80),
+      message: lead.message.trim().slice(0, 600),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// --- Admin Operations ---
+
+export async function adminSyncBaselineCatalog(): Promise<{ coursesSynced: number; couponsSynced: number }> {
+  try {
+    const batch = writeBatch(db);
+    let coursesSynced = 0;
+
+    for (const course of BASELINE_COURSES) {
+      const ref = doc(db, 'courses', course.id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        batch.set(ref, {
+          ...course,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        coursesSynced += 1;
+      }
+    }
+
+    let couponsSynced = 0;
+    for (const coupon of Object.values(BASELINE_COUPONS)) {
+      const ref = doc(db, 'coupons', coupon.code);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        batch.set(ref, {
+          ...coupon,
+          usedCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        couponsSynced += 1;
+      }
+    }
+
+    await batch.commit();
+
+    // Sync lessons per course in smaller batches to respect Firestore 500-op limits cleanly
+    for (const course of BASELINE_COURSES) {
+      const lessons = BASELINE_LESSONS_BY_COURSE[course.id] || [];
+      if (lessons.length === 0) continue;
+      const lessonBatch = writeBatch(db);
+      for (const lesson of lessons) {
+        const lRef = doc(db, 'courses', course.id, 'lessons', lesson.id);
+        lessonBatch.set(lRef, {
+          ...lesson,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await lessonBatch.commit();
+    }
+
+    return { coursesSynced, couponsSynced };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'courses');
+  }
+}
+
+export async function adminSaveCourse(course: Course, isNew: boolean): Promise<void> {
+  const path = `courses/${course.id}`;
+  try {
+    const ref = doc(db, 'courses', course.id);
+    const existingSnap = isNew ? null : await getDoc(ref);
+    if (isNew || !existingSnap?.exists()) {
+      await setDoc(ref, {
+        ...course,
+        title: course.title.trim().slice(0, 120),
+        subtitle: course.subtitle.trim().slice(0, 220),
+        category: course.category.trim().slice(0, 60),
+        description: course.description.trim().slice(0, 2000),
+        durationHours: Math.max(0.5, Number(course.durationHours) || 1),
+        lessonCount: Math.max(0, Math.round(course.lessonCount)),
+        priceInr: Math.max(0, Math.round(course.priceInr)),
+        originalPriceInr: Math.max(0, Math.round(course.originalPriceInr)),
+        curriculumPreview: course.curriculumPreview.slice(0, 20),
+        outcomes: course.outcomes.slice(0, 10),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        title: course.title.trim().slice(0, 120),
+        subtitle: course.subtitle.trim().slice(0, 220),
+        category: course.category.trim().slice(0, 60),
+        description: course.description.trim().slice(0, 2000),
+        difficulty: course.difficulty,
+        durationHours: Math.max(0.5, Number(course.durationHours) || 1),
+        lessonCount: Math.max(0, Math.round(course.lessonCount)),
+        priceInr: Math.max(0, Math.round(course.priceInr)),
+        originalPriceInr: Math.max(0, Math.round(course.originalPriceInr)),
+        thumbnailUrl: course.thumbnailUrl.slice(0, 300),
+        svgMotif: course.svgMotif.slice(0, 40),
+        instructorName: course.instructorName.trim().slice(0, 80),
+        instructorTitle: course.instructorTitle.trim().slice(0, 100),
+        instructorBio: course.instructorBio.trim().slice(0, 600),
+        curriculumPreview: course.curriculumPreview.slice(0, 20),
+        outcomes: course.outcomes.slice(0, 10),
+        published: course.published,
+        featured: course.featured,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteCourse(courseId: string): Promise<void> {
+  const path = `courses/${courseId}`;
+  try {
+    await deleteDoc(doc(db, 'courses', courseId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+async function ensureCourseLessonsSeeded(courseId: string): Promise<void> {
+  const baseline = BASELINE_LESSONS_BY_COURSE[courseId] || [];
+  if (baseline.length === 0) return;
+
+  const existingSnap = await getDocs(query(collection(db, 'courses', courseId, 'lessons'), limit(1)));
+  if (!existingSnap.empty) return;
+
+  const batch = writeBatch(db);
+  for (const l of baseline) {
+    batch.set(doc(db, 'courses', courseId, 'lessons', l.id), {
+      ...l,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  await batch.commit();
+}
+
+export async function adminSaveLesson(courseId: string, lesson: Lesson, isNew: boolean): Promise<void> {
+  const path = `courses/${courseId}/lessons/${lesson.id}`;
+  try {
+    await ensureCourseLessonsSeeded(courseId);
+    const ref = doc(db, 'courses', courseId, 'lessons', lesson.id);
+    const existingSnap = isNew ? null : await getDoc(ref);
+    if (isNew || !existingSnap?.exists()) {
+      await setDoc(ref, {
+        ...lesson,
+        courseId,
+        title: lesson.title.trim().slice(0, 140),
+        moduleTitle: lesson.moduleTitle.trim().slice(0, 100),
+        summary: lesson.summary.trim().slice(0, 1500),
+        keyPoints: lesson.keyPoints.slice(0, 12),
+        videoUrl: lesson.videoUrl.trim().slice(0, 300),
+        resourceTitle: lesson.resourceTitle.trim().slice(0, 120),
+        resourceContent: lesson.resourceContent.slice(0, 8000),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        moduleTitle: lesson.moduleTitle.trim().slice(0, 100),
+        title: lesson.title.trim().slice(0, 140),
+        orderIndex: Math.max(0, Math.round(lesson.orderIndex)),
+        durationMinutes: Math.max(1, Math.round(lesson.durationMinutes)),
+        summary: lesson.summary.trim().slice(0, 1500),
+        keyPoints: lesson.keyPoints.slice(0, 12),
+        videoUrl: lesson.videoUrl.trim().slice(0, 300),
+        resourceTitle: lesson.resourceTitle.trim().slice(0, 120),
+        resourceContent: lesson.resourceContent.slice(0, 8000),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteLesson(courseId: string, lessonId: string): Promise<void> {
+  const path = `courses/${courseId}/lessons/${lessonId}`;
+  try {
+    await ensureCourseLessonsSeeded(courseId);
+    await deleteDoc(doc(db, 'courses', courseId, 'lessons', lessonId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function uploadLessonVideo(
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<string> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in with your administrator account before uploading videos.');
+  }
+  const idToken = await currentUser.getIdToken();
+
+  return await new Promise<string>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/admin/upload-video', true);
+    xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    xhr.setRequestHeader('X-Filename', file.name.replace(/[^\w.\-]/g, '_').slice(0, 120));
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) {
+        onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      try {
+        const data = JSON.parse(xhr.responseText || '{}') as { url?: string; error?: string };
+        if (xhr.status >= 200 && xhr.status < 300 && data.url) {
+          resolve(data.url);
+          return;
+        }
+        reject(new Error(data.error || `Upload failed (${xhr.status}).`));
+      } catch {
+        reject(new Error(`Upload failed (${xhr.status}).`));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading video file.'));
+    };
+
+    xhr.send(file);
+  });
+}
+
+export async function adminFetchAllStudents(): Promise<UserProfile[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'users'), limit(100)));
+    return snap.docs.map((d) => d.data() as UserProfile);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+}
+
+export async function adminFetchAllOrders(): Promise<OrderRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'orders'), limit(100)));
+    return snap.docs.map((d) => d.data() as OrderRecord);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'orders');
+  }
+}
+
+export async function adminFetchAllEnrollments(): Promise<Enrollment[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'enrollments'), limit(100)));
+    return snap.docs.map((d) => d.data() as Enrollment);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'enrollments');
+  }
+}
+
+export async function adminFetchAllCoupons(): Promise<Coupon[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'coupons'), limit(50)));
+    return snap.docs.map((d) => d.data() as Coupon);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'coupons');
+  }
+}
+
+export async function adminSaveCoupon(coupon: Omit<Coupon, 'createdAt' | 'updatedAt' | 'usedCount'>, isNew: boolean): Promise<void> {
+  const code = coupon.code.trim().toUpperCase();
+  const path = `coupons/${code}`;
+  try {
+    const ref = doc(db, 'coupons', code);
+    if (isNew) {
+      await setDoc(ref, {
+        ...coupon,
+        code,
+        usedCount: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        discountType: coupon.discountType,
+        discountValue: Math.round(coupon.discountValue),
+        minOrderInr: Math.round(coupon.minOrderInr),
+        maxDiscountInr: Math.round(coupon.maxDiscountInr),
+        active: coupon.active,
+        description: coupon.description.slice(0, 160),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteCoupon(code: string): Promise<void> {
+  const normalized = code.trim().toUpperCase();
+  const path = `coupons/${normalized}`;
+  try {
+    await deleteDoc(doc(db, 'coupons', normalized));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminFetchLeads(): Promise<LeadInquiry[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'leads'), limit(50)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as LeadInquiry) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'leads');
+  }
+}
+
+export async function adminUpdateOrderStatus(
+  orderId: string,
+  status: 'pending' | 'paid' | 'refunded' | 'rejected'
+): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    await updateDoc(doc(db, 'orders', orderId), { status });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminUpdatePaymentDecision(params: {
+  orderId: string;
+  userId: string;
+  courseId: string;
+  studentName?: string;
+  courseTitle?: string;
+  orderStatus: 'paid' | 'rejected' | 'refunded' | 'pending';
+  enrollmentStatus: 'active' | 'revoked' | 'pending';
+}): Promise<void> {
+  const enrollmentId = `${params.userId}_${params.courseId}`;
+  const path = `orders/${params.orderId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'orders', params.orderId), { status: params.orderStatus });
+    const enrRef = doc(db, 'enrollments', enrollmentId);
+    const enrSnap = await getDoc(enrRef);
+
+    let issuedBillId = '';
+    if (enrSnap.exists()) {
+      const enrData = enrSnap.data() as Enrollment;
+      if (
+        params.courseId === 'mentorship' &&
+        params.enrollmentStatus === 'active' &&
+        !enrData.certificateId
+      ) {
+        const candidateBillId = `BILL-MENTOR-${params.userId.slice(0, 6).toUpperCase()}`;
+        const existingBill = await getDoc(doc(db, 'certificates', candidateBillId));
+        if (!existingBill.exists()) {
+          batch.set(doc(db, 'certificates', candidateBillId), {
+            certificateId: candidateBillId,
+            userId: params.userId,
+            studentName: (params.studentName || enrData.userName || 'Student').slice(0, 80),
+            courseId: params.courseId,
+            courseTitle: (params.courseTitle || enrData.courseTitle || 'Mentorship').slice(0, 120),
+            instructorName: 'alphorix Academy',
+            certificateType: 'mentorship_bill',
+            issuedAt: serverTimestamp(),
+          });
+        }
+        issuedBillId = candidateBillId;
+      }
+
+      batch.update(enrRef, {
+        status: params.enrollmentStatus,
+        ...(issuedBillId ? { certificateId: issuedBillId } : {}),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+
+    if (params.courseId === 'mentorship') {
+      await syncMentorshipFilledSlotsFromEnrollments();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminPermanentDeleteOrder(order: OrderRecord): Promise<void> {
+  const path = `orders/${order.orderId}`;
+  try {
+    const enrollmentId = `${order.userId}_${order.courseId}`;
+    const enrRef = doc(db, 'enrollments', enrollmentId);
+    const enrSnap = await getDoc(enrRef);
+
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'orders', order.orderId));
+    if (enrSnap.exists() && (enrSnap.data() as Enrollment).orderId === order.orderId) {
+      batch.delete(enrRef);
+    }
+    await batch.commit();
+
+    if (order.courseId === 'mentorship') {
+      await syncMentorshipFilledSlotsFromEnrollments();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminLaunchResetWebsite(): Promise<{
+  deletedUsers: number;
+  deletedOrders: number;
+  deletedEnrollments: number;
+  deletedCertificates: number;
+  deletedLeads: number;
+}> {
+  try {
+    const [usersSnap, ordersSnap, enrSnap, certSnap, leadsSnap, mentorSnap] = await Promise.all([
+      getDocs(query(collection(db, 'users'), limit(500))),
+      getDocs(query(collection(db, 'orders'), limit(500))),
+      getDocs(query(collection(db, 'enrollments'), limit(500))),
+      getDocs(query(collection(db, 'certificates'), limit(500))),
+      getDocs(query(collection(db, 'leads'), limit(500))),
+      getDoc(doc(db, 'settings', 'mentorship')),
+    ]);
+
+    const targets: Array<{ col: string; id: string }> = [];
+    let deletedUsers = 0;
+    for (const d of usersSnap.docs) {
+      const u = d.data() as UserProfile;
+      const isBootstrapAdmin = isBootstrapAdminEmail(u.email);
+      if (!isBootstrapAdmin && u.role !== 'admin') {
+        targets.push({ col: 'users', id: d.id });
+        deletedUsers += 1;
+      }
+    }
+    for (const d of ordersSnap.docs) targets.push({ col: 'orders', id: d.id });
+    for (const d of enrSnap.docs) targets.push({ col: 'enrollments', id: d.id });
+    for (const d of certSnap.docs) targets.push({ col: 'certificates', id: d.id });
+    for (const d of leadsSnap.docs) targets.push({ col: 'leads', id: d.id });
+
+    for (let i = 0; i < targets.length; i += 400) {
+      const chunk = targets.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        batch.delete(doc(db, item.col, item.id));
+      }
+      await batch.commit();
+    }
+
+    const existingMentor = mentorSnap.exists()
+      ? (mentorSnap.data() as MentorshipSettings)
+      : DEFAULT_MENTORSHIP_SETTINGS;
+
+    await adminSaveMentorshipSettings({
+      batchNumber: 1,
+      batchSlotSize: 10,
+      totalCapacity: 10,
+      filledSlots: 0,
+      manuallyClosed: false,
+      whatsappGroupLink: existingMentor.whatsappGroupLink || '',
+    });
+
+    return {
+      deletedUsers,
+      deletedOrders: ordersSnap.size,
+      deletedEnrollments: enrSnap.size,
+      deletedCertificates: certSnap.size,
+      deletedLeads: leadsSnap.size,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'users');
+  }
+}
+
+export type PaymentEmailStatus = 'unconfigured' | 'ready' | 'auth_failed';
+
+export async function fetchPaymentEmailStatus(): Promise<PaymentEmailStatus> {
+  try {
+    const res = await fetch('/api/payments/config');
+    if (!res.ok) return 'unconfigured';
+    const data = (await res.json()) as { emailStatus?: PaymentEmailStatus };
+    return data.emailStatus || 'unconfigured';
+  } catch {
+    return 'unconfigured';
+  }
+}
+
+export async function adminSendPaymentEmail(params: {
+  toEmail: string;
+  studentName: string;
+  courseTitle: string;
+  receiptNumber: string;
+  totalInr: number;
+  statusType: 'wait' | 'approved' | 'rejected';
+}): Promise<{ sent: boolean; mode: 'gmail_smtp' | 'manual_gmail'; reason?: string | null }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return { sent: false, mode: 'manual_gmail', reason: 'not_signed_in' };
+  }
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/admin/notify-payment', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) return { sent: false, mode: 'manual_gmail', reason: 'request_failed' };
+    return (await res.json()) as {
+      sent: boolean;
+      mode: 'gmail_smtp' | 'manual_gmail';
+      reason?: string | null;
+    };
+  } catch {
+    return { sent: false, mode: 'manual_gmail', reason: 'network_error' };
+  }
+}
+
+export async function fetchFreeVideos(includeUnpublished = false): Promise<FreeVideo[]> {
+  try {
+    const q = includeUnpublished
+      ? query(collection(db, 'freeVideos'), limit(30))
+      : query(collection(db, 'freeVideos'), where('published', '==', true), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as FreeVideo)
+      .sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('permission')) {
+      handleFirestoreError(error, OperationType.LIST, 'freeVideos');
+    }
+    return [];
+  }
+}
+
+export async function adminSaveFreeVideo(video: FreeVideo, isNew: boolean): Promise<void> {
+  const path = `freeVideos/${video.id}`;
+  try {
+    const ref = doc(db, 'freeVideos', video.id);
+    const existingSnap = isNew ? null : await getDoc(ref);
+    if (isNew || !existingSnap?.exists()) {
+      await setDoc(ref, {
+        id: video.id,
+        title: video.title.trim().slice(0, 140),
+        description: video.description.trim().slice(0, 600),
+        videoUrl: video.videoUrl.trim().slice(0, 300),
+        durationLabel: video.durationLabel.trim().slice(0, 40),
+        published: Boolean(video.published),
+        orderIndex: Math.max(0, Math.min(200, Math.round(video.orderIndex))),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        title: video.title.trim().slice(0, 140),
+        description: video.description.trim().slice(0, 600),
+        videoUrl: video.videoUrl.trim().slice(0, 300),
+        durationLabel: video.durationLabel.trim().slice(0, 40),
+        published: Boolean(video.published),
+        orderIndex: Math.max(0, Math.min(200, Math.round(video.orderIndex))),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteFreeVideo(videoId: string): Promise<void> {
+  const path = `freeVideos/${videoId}`;
+  try {
+    await deleteDoc(doc(db, 'freeVideos', videoId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+const ADMIN_DEVICE_STORAGE_KEY = 'alphorix_admin_device_id';
+
+export function getOrCreateAdminDeviceId(): string {
+  try {
+    const existing = window.localStorage.getItem(ADMIN_DEVICE_STORAGE_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,128}$/.test(existing)) {
+      return existing;
+    }
+    const randomPart =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '')
+        : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const nextId = `DEV_${randomPart}`.slice(0, 64);
+    window.localStorage.setItem(ADMIN_DEVICE_STORAGE_KEY, nextId);
+    return nextId;
+  } catch {
+    return `DEV_${Date.now().toString(36)}`;
+  }
+}
+
+function detectDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Browser Device';
+  const ua = navigator.userAgent || '';
+  const browser = ua.includes('Edg/')
+    ? 'Edge'
+    : ua.includes('Chrome/')
+      ? 'Chrome'
+      : ua.includes('Firefox/')
+        ? 'Firefox'
+        : ua.includes('Safari/')
+          ? 'Safari'
+          : 'Browser';
+  const os = /Android/i.test(ua)
+    ? 'Android'
+    : /iPhone|iPad|iPod/i.test(ua)
+      ? 'iOS'
+      : /Windows/i.test(ua)
+        ? 'Windows'
+        : /Mac OS/i.test(ua)
+          ? 'macOS'
+          : /Linux/i.test(ua)
+            ? 'Linux'
+            : 'Device';
+  return `${browser} · ${os}`.slice(0, 100);
+}
+
+export async function fetchAdminDevices(): Promise<AdminDevice[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'adminDevices'), limit(20)));
+    return snap.docs.map((d) => d.data() as AdminDevice);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'adminDevices');
+  }
+}
+
+export async function registerOrCheckAdminDevice(
+  uid: string,
+  email: string
+): Promise<{
+  allowed: boolean;
+  currentDeviceId: string;
+  devices: AdminDevice[];
+  maxDevices: number;
+}> {
+  const currentDeviceId = getOrCreateAdminDeviceId();
+  if (!isBootstrapAdminEmail(email)) {
+    return {
+      allowed: false,
+      currentDeviceId,
+      devices: [],
+      maxDevices: MAX_ADMIN_DEVICES,
+    };
+  }
+
+  const devices = await fetchAdminDevices();
+  const existing = devices.find((d) => d.deviceId === currentDeviceId);
+  const label = detectDeviceLabel();
+  const normalizedEmail = email.trim().toLowerCase().slice(0, 120);
+
+  if (existing) {
+    try {
+      await updateDoc(doc(db, 'adminDevices', currentDeviceId), {
+        adminUid: uid,
+        deviceLabel: label,
+        lastActiveAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal refresh error if offline
+    }
+    const updatedDevices = await fetchAdminDevices();
+    return {
+      allowed: true,
+      currentDeviceId,
+      devices: updatedDevices,
+      maxDevices: MAX_ADMIN_DEVICES,
+    };
+  }
+
+  if (devices.length >= MAX_ADMIN_DEVICES) {
+    return {
+      allowed: false,
+      currentDeviceId,
+      devices,
+      maxDevices: MAX_ADMIN_DEVICES,
+    };
+  }
+
+  try {
+    await setDoc(doc(db, 'adminDevices', currentDeviceId), {
+      deviceId: currentDeviceId,
+      adminUid: uid,
+      adminEmail: normalizedEmail,
+      deviceLabel: label,
+      registeredAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `adminDevices/${currentDeviceId}`);
+  }
+
+  const updatedDevices = await fetchAdminDevices();
+  return {
+    allowed: true,
+    currentDeviceId,
+    devices: updatedDevices,
+    maxDevices: MAX_ADMIN_DEVICES,
+  };
+}
+
+export async function removeAdminDevice(deviceId: string): Promise<void> {
+  const path = `adminDevices/${deviceId}`;
+  try {
+    await deleteDoc(doc(db, 'adminDevices', deviceId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+function toTimestampMs(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'object' && ts !== null && 'seconds' in ts) {
+    return Number((ts as { seconds: number }).seconds) * 1000;
+  }
+  if (ts instanceof Date) return ts.getTime();
+  return 0;
+}
+
+export async function sendStudentSupportMessage(params: {
+  userId: string;
+  userName: string;
+  userEmail: string;
+  countryCode?: string;
+  phone?: string;
+  courseId?: string;
+  topic: string;
+  subject: string;
+  message: string;
+}): Promise<SupportMessage> {
+  const id = `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `supportMessages/${id}`;
+  const cleanSubject = params.subject.trim().slice(0, 120);
+  const cleanMessage = params.message.trim().slice(0, 1500);
+  const cleanTopic = params.topic.trim().slice(0, 80) || 'General Support';
+
+  if (cleanSubject.length < 2) {
+    throw new Error('Please enter a brief subject (at least 2 characters).');
+  }
+  if (cleanMessage.length < 2) {
+    throw new Error('Please write your message before sending.');
+  }
+
+  const docPayload: SupportMessage = {
+    id,
+    userId: params.userId,
+    userName: (params.userName.trim() || 'Student').slice(0, 80),
+    userEmail: (params.userEmail.trim() || 'student@alphorix.local').slice(0, 120),
+    countryCode: (params.countryCode || '+91').trim().slice(0, 10),
+    phone: (params.phone || '').trim().slice(0, 20),
+    courseId: (params.courseId || '').trim().slice(0, 60),
+    topic: cleanTopic,
+    subject: cleanSubject,
+    message: cleanMessage,
+    status: 'new',
+    adminReply: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'supportMessages', id), docPayload);
+    return docPayload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchStudentSupportMessages(uid: string): Promise<SupportMessage[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'supportMessages'), where('userId', '==', uid), limit(50))
+    );
+    return snap.docs
+      .map((d) => d.data() as SupportMessage)
+      .sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'supportMessages');
+  }
+}
+
+export async function studentResolveSupportMessage(messageId: string): Promise<void> {
+  const path = `supportMessages/${messageId}`;
+  try {
+    await updateDoc(doc(db, 'supportMessages', messageId), {
+      status: 'resolved',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminFetchAllSupportMessages(): Promise<SupportMessage[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'supportMessages'), limit(100)));
+    return snap.docs
+      .map((d) => d.data() as SupportMessage)
+      .sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'supportMessages');
+  }
+}
+
+export async function adminReplyToSupportMessage(params: {
+  messageId: string;
+  adminReply: string;
+  status: 'replied' | 'resolved';
+}): Promise<void> {
+  const path = `supportMessages/${params.messageId}`;
+  try {
+    await updateDoc(doc(db, 'supportMessages', params.messageId), {
+      adminReply: params.adminReply.trim().slice(0, 1500),
+      status: params.status,
+      repliedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteSupportMessage(messageId: string): Promise<void> {
+  const path = `supportMessages/${messageId}`;
+  try {
+    await deleteDoc(doc(db, 'supportMessages', messageId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchStudentJournalEntries(uid: string): Promise<TradingJournalEntry[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'tradingJournal'), where('userId', '==', uid), limit(300))
+    );
+    return snap.docs
+      .map((d) => d.data() as TradingJournalEntry)
+      .sort((a, b) => {
+        const dateCmp = b.tradeDate.localeCompare(a.tradeDate);
+        if (dateCmp !== 0) return dateCmp;
+        return toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt);
+      });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'tradingJournal');
+  }
+}
+
+export async function saveStudentJournalEntry(params: {
+  id?: string;
+  userId: string;
+  tradeDate: string;
+  symbol: string;
+  session: string;
+  direction: 'Long' | 'Short' | 'Study';
+  setupConcept: string;
+  entryPrice: string;
+  stopLoss: string;
+  takeProfit: string;
+  rMultiple: number;
+  pnlAmount: number;
+  currency: 'INR' | 'USD';
+  outcome: 'Win' | 'Loss' | 'Breakeven' | 'Study';
+  followedRules: boolean;
+  emotion: string;
+  notes: string;
+}): Promise<TradingJournalEntry> {
+  const cleanDate = params.tradeDate.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new Error('Please choose a valid trade date (YYYY-MM-DD).');
+  }
+  const cleanSymbol = params.symbol.trim().toUpperCase().slice(0, 32);
+  if (!cleanSymbol) {
+    throw new Error('Please enter a market or instrument symbol.');
+  }
+  const cleanSession = params.session.trim().slice(0, 40) || 'NY AM';
+  const cleanSetup = params.setupConcept.trim().slice(0, 80) || 'Liquidity Sweep + FVG';
+  const cleanEmotion = params.emotion.trim().slice(0, 32) || 'Disciplined';
+
+  const safeR = Number.isFinite(params.rMultiple)
+    ? Math.max(-50, Math.min(100, Math.round(params.rMultiple * 100) / 100))
+    : 0;
+  const safePnl = Number.isFinite(params.pnlAmount)
+    ? Math.max(-100000000, Math.min(100000000, Math.round(params.pnlAmount * 100) / 100))
+    : 0;
+
+  const isEdit = Boolean(params.id && /^[a-zA-Z0-9_-]{4,128}$/.test(params.id));
+  const id = isEdit
+    ? (params.id as string)
+    : `tj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `tradingJournal/${id}`;
+
+  const fields = {
+    tradeDate: cleanDate,
+    symbol: cleanSymbol,
+    session: cleanSession,
+    direction: params.direction,
+    setupConcept: cleanSetup,
+    entryPrice: params.entryPrice.trim().slice(0, 24),
+    stopLoss: params.stopLoss.trim().slice(0, 24),
+    takeProfit: params.takeProfit.trim().slice(0, 24),
+    rMultiple: safeR,
+    pnlAmount: safePnl,
+    currency: params.currency,
+    outcome: params.outcome,
+    followedRules: Boolean(params.followedRules),
+    emotion: cleanEmotion,
+    notes: params.notes.trim().slice(0, 1500),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (isEdit) {
+      await updateDoc(doc(db, 'tradingJournal', id), fields);
+      return {
+        id,
+        userId: params.userId,
+        ...fields,
+      };
+    }
+
+    const createPayload: TradingJournalEntry = {
+      id,
+      userId: params.userId,
+      ...fields,
+      createdAt: serverTimestamp(),
+    };
+    await setDoc(doc(db, 'tradingJournal', id), createPayload);
+    return createPayload;
+  } catch (error) {
+    handleFirestoreError(error, isEdit ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteStudentJournalEntry(entryId: string): Promise<void> {
+  const path = `tradingJournal/${entryId}`;
+  try {
+    await deleteDoc(doc(db, 'tradingJournal', entryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
