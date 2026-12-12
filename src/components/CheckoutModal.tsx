@@ -82,6 +82,22 @@ function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
+async function parseJsonSafely<T>(
+  res: Response,
+  fallbackError: string
+): Promise<T> {
+  const rawText = await res.text();
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    throw new Error(
+      res.status === 404
+        ? 'Backend payment API (/api/*) is not deployed or reachable on this domain yet.'
+        : fallbackError
+    );
+  }
+}
+
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   course,
   user,
@@ -175,17 +191,23 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           couponCode: couponInput.trim().toUpperCase(),
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonSafely<{
+        valid?: boolean;
+        code?: string;
+        discountInr?: number;
+        description?: string;
+        error?: string;
+      }>(res, 'Unable to validate coupon right now.');
       if (!res.ok || !data.valid) {
         setAppliedCoupon(null);
         setCouponMsg(data.description || data.error || 'Coupon is not valid for this course.');
       } else {
         setAppliedCoupon({
-          code: data.code,
-          discountInr: data.discountInr,
-          description: data.description,
+          code: data.code || '',
+          discountInr: data.discountInr || 0,
+          description: data.description || '',
         });
-        setCouponMsg(`Applied ${data.code}: saved ${formatInr(data.discountInr)}`);
+        setCouponMsg(`Applied ${data.code}: saved ${formatInr(data.discountInr || 0)}`);
       }
     } catch {
       setCouponMsg('Unable to validate coupon right now.');
@@ -207,7 +229,26 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       },
       body: JSON.stringify(verifyBody),
     });
-    const verified = await verifyRes.json();
+    const verified = await parseJsonSafely<{
+      verified?: boolean;
+      error?: string;
+      courseId: string;
+      courseTitle: string;
+      orderId: string;
+      receiptNumber: string;
+      subtotalInr: number;
+      discountInr: number;
+      gstInr: number;
+      totalInr: number;
+      couponCode?: string;
+      paymentMethod: PaymentMethod;
+      paymentGateway: 'razorpay' | 'manual_upi';
+      gatewayOrderId: string;
+      gatewayPaymentId: string;
+      payerUpiId?: string;
+      verificationSignature: string;
+      emailSent?: boolean;
+    }>(verifyRes, 'Payment submission could not be processed.');
     if (!verifyRes.ok || !verified.verified) {
       throw new Error(verified.error || 'Payment submission could not be processed.');
     }
@@ -268,7 +309,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           paymentMethod,
         }),
       });
-      const orderInit = (await res.json()) as OrderInitResponse & { error?: string };
+      const orderInit = await parseJsonSafely<OrderInitResponse & { error?: string }>(
+        res,
+        'Could not initialize payment order.'
+      );
       if (!res.ok) {
         throw new Error(orderInit.error || 'Could not initialize payment order.');
       }

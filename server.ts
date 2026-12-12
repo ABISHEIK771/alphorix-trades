@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -16,12 +17,27 @@ import { BASELINE_PRICING } from './src/data/baselinePricing.ts';
 
 dotenv.config();
 
+const IS_VERCEL = Boolean(process.env.VERCEL);
+
+function ensureDirSafe(dirPath: string): void {
+  try {
+    if (!fs.existsSync(dirPath)) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+  } catch {
+    // Non-fatal on read-only serverless filesystems
+  }
+}
+
 interface FirebaseConfigFile {
   projectId: string;
+  appId?: string;
   firestoreDatabaseId?: string;
 }
 
-const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+const configPathCwd = path.resolve(process.cwd(), 'firebase-applet-config.json');
+const configPathDir = path.resolve(import.meta.dirname, 'firebase-applet-config.json');
+const configPath = fs.existsSync(configPathCwd) ? configPathCwd : configPathDir;
 const firebaseConfig: FirebaseConfigFile = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
 
 const adminApp = getApps().length
@@ -29,32 +45,39 @@ const adminApp = getApps().length
   : initializeApp({ projectId: firebaseConfig.projectId });
 const adminAuth = getAuth(adminApp);
 
+const cleanEnvValue = (val?: string) => (val || '').replace(/^["']|["']$/g, '').trim();
+const GMAIL_APP_PASSWORD = cleanEnvValue(process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '');
+const RESEND_API_KEY = cleanEnvValue(process.env.RESEND_API_KEY);
+const RESEND_FROM_EMAIL = cleanEnvValue(process.env.RESEND_FROM_EMAIL) || 'alphorix <onboarding@resend.dev>';
+const HAS_RESEND = Boolean(RESEND_API_KEY);
+const fallbackHmacSeed = GMAIL_APP_PASSWORD || RESEND_API_KEY || '';
 const HMAC_SECRET =
   process.env.PAYMENT_HMAC_SECRET && process.env.PAYMENT_HMAC_SECRET.length >= 16
     ? process.env.PAYMENT_HMAC_SECRET
-    : crypto.randomBytes(32).toString('hex');
+    : fallbackHmacSeed
+      ? crypto
+          .createHmac('sha256', fallbackHmacSeed)
+          .update(firebaseConfig.appId || firebaseConfig.projectId)
+          .digest('hex')
+      : crypto.randomBytes(32).toString('hex');
 
 const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID?.trim() || '';
 const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
 const HAS_RAZORPAY = Boolean(RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET);
-const cleanEnvValue = (val?: string) => (val || '').replace(/^["']|["']$/g, '').trim();
 const AUTOMATION_GMAIL_USER = 'alphorix.trades@gmail.com';
 const rawEnvGmailUser = cleanEnvValue(process.env.GMAIL_USER);
 let activeGmailUser =
   rawEnvGmailUser && rawEnvGmailUser.toLowerCase() !== 'abisheikkirubakaran@gmail.com'
     ? rawEnvGmailUser
     : AUTOMATION_GMAIL_USER;
-const GMAIL_APP_PASSWORD = cleanEnvValue(process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '');
-const RESEND_API_KEY = cleanEnvValue(process.env.RESEND_API_KEY);
-const RESEND_FROM_EMAIL = cleanEnvValue(process.env.RESEND_FROM_EMAIL) || 'alphorix <onboarding@resend.dev>';
-const HAS_RESEND = Boolean(RESEND_API_KEY);
 const HAS_GMAIL_CREDENTIALS = Boolean(activeGmailUser && GMAIL_APP_PASSWORD);
 const BOOTSTRAP_ADMIN_EMAIL = 'alphorix.trade@gmail.com';
 const ADMIN_EMAILS = ['alphorix.trade@gmail.com'];
 const ADMIN_PAYMENT_NOTIFY_EMAIL = 'alphorix.trades@gmail.com';
-const VIDEO_UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'videos');
-const IMAGE_UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'images');
-const WELCOME_LOG_DIR = path.resolve(process.cwd(), 'data');
+const WRITABLE_BASE_DIR = IS_VERCEL ? os.tmpdir() : process.cwd();
+const VIDEO_UPLOAD_DIR = path.resolve(WRITABLE_BASE_DIR, 'uploads', 'videos');
+const IMAGE_UPLOAD_DIR = path.resolve(WRITABLE_BASE_DIR, 'uploads', 'images');
+const WELCOME_LOG_DIR = path.resolve(WRITABLE_BASE_DIR, 'data');
 const WELCOME_SENT_FILE = path.resolve(WELCOME_LOG_DIR, 'welcome_sent.json');
 const MAX_VIDEO_BYTES = 150 * 1024 * 1024; // 150 MB
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -136,7 +159,7 @@ async function verifyOrRecoverGmailTransporter(): Promise<void> {
   }
 }
 
-fs.mkdirSync(WELCOME_LOG_DIR, { recursive: true });
+ensureDirSafe(WELCOME_LOG_DIR);
 const sentWelcomeUids = new Set<string>();
 try {
   if (fs.existsSync(WELCOME_SENT_FILE)) {
@@ -383,8 +406,8 @@ async function sendAcademyEmail(params: {
   };
 }
 
-fs.mkdirSync(VIDEO_UPLOAD_DIR, { recursive: true });
-fs.mkdirSync(IMAGE_UPLOAD_DIR, { recursive: true });
+ensureDirSafe(VIDEO_UPLOAD_DIR);
+ensureDirSafe(IMAGE_UPLOAD_DIR);
 
 const ALLOWED_VIDEO_MIME_EXT: Record<string, string> = {
   'video/mp4': '.mp4',
@@ -639,8 +662,22 @@ function resolveSafeImageExtension(contentTypeHeader: string, filenameHeader: st
 const app = express();
 app.use(express.json({ limit: '64kb' }));
 
+let smtpInitPromise: Promise<void> | null = null;
+function ensureSmtpVerifiedOnce(): Promise<void> {
+  if (!smtpInitPromise) {
+    smtpInitPromise = verifyOrRecoverGmailTransporter().catch(() => {
+      // Non-fatal fallback
+    });
+  }
+  return smtpInitPromise;
+}
+
+app.use('/api', (_req, _res, next) => {
+  void ensureSmtpVerifiedOnce().then(() => next());
+});
+
 const PUBLIC_VIDEOS_DIR = path.resolve(process.cwd(), 'public', 'videos');
-fs.mkdirSync(PUBLIC_VIDEOS_DIR, { recursive: true });
+ensureDirSafe(PUBLIC_VIDEOS_DIR);
 
 app.use(
   '/videos',
@@ -1545,7 +1582,7 @@ app.post('/api/admin/notify-payment', async (req, res) => {
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
-  await verifyOrRecoverGmailTransporter();
+  await ensureSmtpVerifiedOnce();
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -1572,4 +1609,8 @@ async function startServer() {
   });
 }
 
-void startServer();
+if (!IS_VERCEL) {
+  void startServer();
+}
+
+export default app;
