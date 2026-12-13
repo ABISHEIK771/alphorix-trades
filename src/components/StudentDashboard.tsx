@@ -95,6 +95,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const [activeLessonId, setActiveLessonId] = React.useState<string | null>(null);
   const [loadingLessons, setLoadingLessons] = React.useState(false);
   const [lessonBusy, setLessonBusy] = React.useState(false);
+  const [lessonError, setLessonError] = React.useState('');
 
   // Profile form
   const [displayName, setDisplayName] = React.useState(profile?.displayName || user.displayName || '');
@@ -106,6 +107,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     profile?.experienceLevel || 'Beginner'
   );
   const [profileSaved, setProfileSaved] = React.useState(false);
+  const [profileError, setProfileError] = React.useState('');
   const [profileBusy, setProfileBusy] = React.useState(false);
 
   React.useEffect(() => {
@@ -164,9 +166,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const isEnrollmentUnlocked =
     activeEnrollment?.status === 'active' || activeEnrollment?.status === 'completed';
 
+  const hasActiveEnrollment = Boolean(activeEnrollment);
+
   React.useEffect(() => {
     let mounted = true;
-    if (!activeCourseId || !activeEnrollment || !isEnrollmentUnlocked) {
+    if (!activeCourseId || !hasActiveEnrollment || !isEnrollmentUnlocked) {
       setLessons([]);
       return;
     }
@@ -183,13 +187,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     return () => {
       mounted = false;
     };
-  }, [activeCourseId, Boolean(activeEnrollment), isEnrollmentUnlocked]);
+  }, [activeCourseId, hasActiveEnrollment, isEnrollmentUnlocked]);
 
   const activeLesson = lessons.find((l) => l.id === activeLessonId) || lessons[0] || null;
   const mediaSource = activeLesson ? getSafeMediaSource(activeLesson.videoUrl) : null;
 
   const handleToggleComplete = async (lessonId: string) => {
     if (!activeEnrollment || !activeCourse) return;
+    setLessonError('');
     setLessonBusy(true);
     try {
       await toggleLessonProgress({
@@ -200,6 +205,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         instructorName: activeCourse.instructorName,
       });
       await onRefreshData();
+    } catch (err) {
+      setLessonError(err instanceof Error ? err.message : 'Unable to update lesson progress.');
     } finally {
       setLessonBusy(false);
     }
@@ -207,8 +214,25 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    setProfileBusy(true);
+    setProfileError('');
     setProfileSaved(false);
+    if (displayName.trim().length < 2) {
+      setProfileError('Please enter your full name (at least 2 characters).');
+      return;
+    }
+    if (phone.replace(/\D/g, '').length < 7) {
+      setProfileError('Please enter a valid phone number.');
+      return;
+    }
+    if (city.trim().length < 2) {
+      setProfileError('Please enter your city (at least 2 characters).');
+      return;
+    }
+    if (address.trim().length < 8) {
+      setProfileError('Please enter your complete address (at least 8 characters).');
+      return;
+    }
+    setProfileBusy(true);
     try {
       await updateStudentProfile(user.uid, {
         displayName,
@@ -220,6 +244,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       });
       await onRefreshData();
       setProfileSaved(true);
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Unable to update student profile.');
     } finally {
       setProfileBusy(false);
     }
@@ -684,6 +710,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                         )}
                       </div>
 
+                      {lessonError && (
+                        <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+                          {lessonError}
+                        </div>
+                      )}
+
                       {loadingLessons ? (
                         <div className="h-64 rounded-lg bg-[#080D1A] border border-white/10 animate-pulse" />
                       ) : activeLesson ? (
@@ -1063,6 +1095,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 </select>
               </div>
 
+              {profileError && (
+                <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+                  {profileError}
+                </div>
+              )}
+
               {profileSaved && (
                 <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
                   Student profile updated successfully.
@@ -1072,7 +1110,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               <button
                 type="submit"
                 disabled={profileBusy}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium rounded-lg"
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-medium rounded-lg"
               >
                 {profileBusy ? 'Saving...' : 'Save Profile'}
               </button>

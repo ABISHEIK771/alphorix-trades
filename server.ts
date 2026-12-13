@@ -94,47 +94,68 @@ function maskEmailAddress(email: string): string {
   return `${maskedLocal}@${parts[1]}`;
 }
 
-function buildGmailTransporter(user: string, pass: string) {
+function buildGmailTransporter(
+  user: string,
+  pass: string,
+  transportMode: 'ssl_465' | 'starttls_587' = 'ssl_465'
+) {
   return nodemailer.createTransport({
     name: 'gmail.com',
     host: 'smtp.gmail.com',
-    port: 465,
-    secure: true,
+    port: transportMode === 'ssl_465' ? 465 : 587,
+    secure: transportMode === 'ssl_465',
+    ...(transportMode === 'starttls_587' ? { requireTLS: true } : {}),
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 12000,
     auth: { user, pass },
   });
 }
 
+let activeSmtpTransportMode: 'ssl_465' | 'starttls_587' = 'ssl_465';
 let gmailTransporter: Transporter | null = HAS_GMAIL_CREDENTIALS
-  ? buildGmailTransporter(activeGmailUser, GMAIL_APP_PASSWORD)
+  ? buildGmailTransporter(activeGmailUser, GMAIL_APP_PASSWORD, activeSmtpTransportMode)
   : null;
 
 async function verifyOrRecoverGmailTransporter(): Promise<void> {
   if (!HAS_GMAIL_CREDENTIALS || !gmailTransporter) return;
 
   const candidates = Array.from(
-    new Set([
-      activeGmailUser,
-      AUTOMATION_GMAIL_USER,
-      BOOTSTRAP_ADMIN_EMAIL,
-    ].map((e) => e.trim()).filter(Boolean))
+    new Set(
+      [activeGmailUser, AUTOMATION_GMAIL_USER, BOOTSTRAP_ADMIN_EMAIL]
+        .map((e) => e.trim())
+        .filter(Boolean)
+    )
   );
+  const transportModes: Array<'ssl_465' | 'starttls_587'> =
+    activeSmtpTransportMode === 'ssl_465'
+      ? ['ssl_465', 'starttls_587']
+      : ['starttls_587', 'ssl_465'];
 
   let lastErr: unknown = null;
-  for (const candidateUser of candidates) {
-    try {
-      const transporter: Transporter =
-        candidateUser === activeGmailUser
-          ? gmailTransporter
-          : buildGmailTransporter(candidateUser, GMAIL_APP_PASSWORD);
-      await transporter.verify();
-      activeGmailUser = candidateUser;
-      gmailTransporter = transporter;
-      smtpState = 'ready';
-      smtpLastError = null;
-      console.log(`Gmail SMTP verified cleanly for ${maskEmailAddress(activeGmailUser)}.`);
-      return;
-    } catch (error) {
-      lastErr = error;
+  for (const mode of transportModes) {
+    for (const candidateUser of candidates) {
+      try {
+        const transporter: Transporter =
+          candidateUser === activeGmailUser && mode === activeSmtpTransportMode && gmailTransporter
+            ? gmailTransporter
+            : buildGmailTransporter(candidateUser, GMAIL_APP_PASSWORD, mode);
+        await transporter.verify();
+        activeGmailUser = candidateUser;
+        activeSmtpTransportMode = mode;
+        gmailTransporter = transporter;
+        smtpState = 'ready';
+        smtpLastError = null;
+        console.log(
+          `Gmail SMTP verified cleanly for ${maskEmailAddress(activeGmailUser)} (${mode}).`
+        );
+        return;
+      } catch (error) {
+        lastErr = error;
+        if (isSmtpAuthError(error)) {
+          continue;
+        }
+      }
     }
   }
 
@@ -156,6 +177,7 @@ async function verifyOrRecoverGmailTransporter(): Promise<void> {
     );
   } else {
     smtpLastError = rawSummary || 'SMTP verification failed';
+    console.warn('Gmail SMTP verification warning:', smtpLastError);
   }
 }
 
@@ -283,10 +305,16 @@ async function sendAcademyEmail(params: {
   const emailType = params.emailType || 'academy_email';
   const toHint = maskEmailAddress(params.to) || 'recipient';
 
-  // 1. Primary: Gmail SMTP via Nodemailer when configured and valid
-  if (gmailTransporter && activeGmailUser && smtpState !== 'auth_failed') {
-    try {
-      const info = await gmailTransporter.sendMail({
+  await ensureSmtpVerifiedOnce();
+
+  // 1. Primary: Gmail SMTP via Nodemailer (tries active port, falls back to 587 STARTTLS if connection fails)
+  if (HAS_GMAIL_CREDENTIALS && activeGmailUser && smtpState !== 'auth_failed') {
+    const attemptSend = async (mode: 'ssl_465' | 'starttls_587') => {
+      const transporter =
+        mode === activeSmtpTransportMode && gmailTransporter
+          ? gmailTransporter
+          : buildGmailTransporter(activeGmailUser, GMAIL_APP_PASSWORD, mode);
+      const info = await transporter.sendMail({
         from: `"alphorix Trading Academy" <${activeGmailUser}>`,
         to: params.to,
         subject: params.subject,
@@ -294,34 +322,58 @@ async function sendAcademyEmail(params: {
         messageId: `<${crypto.randomUUID()}@gmail.com>`,
         ...(params.html ? { html: params.html } : {}),
       });
-      const acceptedCount = Array.isArray(info.accepted) ? info.accepted.length : 0;
-      if (acceptedCount > 0) {
+      if (mode !== activeSmtpTransportMode) {
+        activeSmtpTransportMode = mode;
+        gmailTransporter = transporter;
+      }
+      return info;
+    };
+
+    let sendError: unknown = null;
+    const modesToTry: Array<'ssl_465' | 'starttls_587'> =
+      activeSmtpTransportMode === 'ssl_465'
+        ? ['ssl_465', 'starttls_587']
+        : ['starttls_587', 'ssl_465'];
+
+    for (const mode of modesToTry) {
+      try {
+        const info = await attemptSend(mode);
+        const acceptedCount = Array.isArray(info.accepted) ? info.accepted.length : 0;
+        if (acceptedCount > 0) {
+          smtpLastError = null;
+          smtpState = 'ready';
+          pushEmailLog({
+            timestamp: new Date().toISOString(),
+            emailType,
+            toHint,
+            sent: true,
+            detail: `Accepted via Gmail SMTP (${mode}: ${String(info.response || '250 OK').slice(0, 50)})`,
+          });
+          console.log(`[Email Sent] ${emailType} -> ${toHint} (${info.messageId || 'ok'})`);
+          return { sent: true, reason: null };
+        }
         pushEmailLog({
           timestamp: new Date().toISOString(),
           emailType,
           toHint,
-          sent: true,
-          detail: `Accepted via Gmail SMTP (${String(info.response || '250 OK').slice(0, 60)})`,
+          sent: false,
+          detail: `SMTP did not accept recipient (${Array.isArray(info.rejected) ? info.rejected.length : 0} rejected)`,
         });
-        console.log(`[Email Sent] ${emailType} -> ${toHint} (${info.messageId || 'ok'})`);
-        return { sent: true, reason: null };
+        return { sent: false, reason: 'smtp_rejected' };
+      } catch (error) {
+        sendError = error;
+        if (isSmtpAuthError(error)) {
+          break;
+        }
       }
-      pushEmailLog({
-        timestamp: new Date().toISOString(),
-        emailType,
-        toHint,
-        sent: false,
-        detail: `SMTP did not accept recipient (${Array.isArray(info.rejected) ? info.rejected.length : 0} rejected)`,
-      });
-      return { sent: false, reason: 'smtp_rejected' };
-    } catch (error) {
-      if (isSmtpAuthError(error)) {
+    }
+
+    if (sendError) {
+      if (isSmtpAuthError(sendError)) {
         smtpLastError =
           'Google SMTP rejected login (535-5.7.8). Ensure GMAIL_USER is alphorix.trades@gmail.com and GMAIL_APP_PASSWORD is its 16-character Google App Password.';
         smtpState = HAS_RESEND ? 'ready' : 'auth_failed';
-        console.warn(
-          `Gmail SMTP login rejected for ${activeGmailUser} (535-5.7.8).`
-        );
+        console.warn(`Gmail SMTP login rejected for ${activeGmailUser} (535-5.7.8).`);
         if (!HAS_RESEND) {
           pushEmailLog({
             timestamp: new Date().toISOString(),
@@ -333,7 +385,7 @@ async function sendAcademyEmail(params: {
           return { sent: false, reason: 'smtp_auth_failed' };
         }
       } else {
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = sendError instanceof Error ? sendError.message : String(sendError);
         smtpLastError = msg.slice(0, 180);
         console.warn('Gmail SMTP send failed:', msg);
         if (!HAS_RESEND) {
@@ -605,7 +657,9 @@ async function verifyBearerUser(req: express.Request) {
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     return { decoded, token };
-  } catch {
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[Auth] Firebase ID token verification failed:', msg.slice(0, 160));
     return null;
   }
 }
@@ -672,10 +726,6 @@ function ensureSmtpVerifiedOnce(): Promise<void> {
   return smtpInitPromise;
 }
 
-app.use('/api', (_req, _res, next) => {
-  void ensureSmtpVerifiedOnce().then(() => next());
-});
-
 const PUBLIC_VIDEOS_DIR = path.resolve(process.cwd(), 'public', 'videos');
 ensureDirSafe(PUBLIC_VIDEOS_DIR);
 
@@ -684,12 +734,15 @@ app.use(
   express.static(PUBLIC_VIDEOS_DIR, {
     dotfiles: 'deny',
     index: false,
-    fallthrough: false,
+    fallthrough: true,
     setHeaders: (res) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Accept-Ranges', 'bytes');
     },
-  })
+  }),
+  (_req, res) => {
+    res.status(404).json({ error: 'Video asset not found.' });
+  }
 );
 
 app.use(
@@ -697,12 +750,15 @@ app.use(
   express.static(VIDEO_UPLOAD_DIR, {
     dotfiles: 'deny',
     index: false,
-    fallthrough: false,
+    fallthrough: true,
     setHeaders: (res) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Accept-Ranges', 'bytes');
     },
-  })
+  }),
+  (_req, res) => {
+    res.status(404).json({ error: 'Uploaded video not found.' });
+  }
 );
 
 app.use(
@@ -710,11 +766,14 @@ app.use(
   express.static(IMAGE_UPLOAD_DIR, {
     dotfiles: 'deny',
     index: false,
-    fallthrough: false,
+    fallthrough: true,
     setHeaders: (res) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
     },
-  })
+  }),
+  (_req, res) => {
+    res.status(404).json({ error: 'Uploaded QR image not found.' });
+  }
 );
 
 app.post('/api/admin/upload-image', async (req, res) => {
@@ -971,6 +1030,7 @@ app.get('/api/admin/email-diagnostics', async (req, res) => {
     return;
   }
 
+  await ensureSmtpVerifiedOnce();
   const effectiveStatus = HAS_RESEND && smtpState === 'auth_failed' ? 'ready' : smtpState;
   res.json({
     emailStatus: effectiveStatus,
@@ -1578,6 +1638,40 @@ app.post('/api/admin/notify-payment', async (req, res) => {
     mode: emailRes.sent ? 'gmail_smtp' : 'manual_gmail',
   });
 });
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+app.use(
+  (
+    err: unknown,
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const errObj = err as { status?: number; statusCode?: number; type?: string; message?: string };
+    const status =
+      typeof errObj?.status === 'number'
+        ? errObj.status
+        : typeof errObj?.statusCode === 'number'
+          ? errObj.statusCode
+          : 500;
+    if (req.path.startsWith('/api')) {
+      const msg =
+        errObj?.type === 'entity.parse.failed'
+          ? 'Invalid JSON request body.'
+          : errObj?.message || 'Internal server error.';
+      res.status(status).json({ error: msg });
+      return;
+    }
+    next(err);
+  }
+);
 
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;

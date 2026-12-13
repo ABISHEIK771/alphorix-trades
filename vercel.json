@@ -3,7 +3,8 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "firebase-applet-config.json"
+      "includeFiles": "{firebase-applet-config.json,emailTemplates.ts,src/data/baselinePricing.ts}",
+      "maxDuration": 30
     }
   },
   "rewrites": [

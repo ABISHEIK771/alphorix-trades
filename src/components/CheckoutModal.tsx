@@ -90,11 +90,17 @@ async function parseJsonSafely<T>(
   try {
     return JSON.parse(rawText) as T;
   } catch {
-    throw new Error(
-      res.status === 404
-        ? 'Backend payment API (/api/*) is not deployed or reachable on this domain yet.'
-        : fallbackError
-    );
+    if (res.status === 404) {
+      throw new Error(
+        'Backend payment API (/api/*) is not deployed or reachable on this domain yet.'
+      );
+    }
+    if (res.status >= 502 && res.status <= 504) {
+      throw new Error(
+        'Server timed out or is temporarily unavailable. Please try again in a moment.'
+      );
+    }
+    throw new Error(fallbackError);
   }
 }
 

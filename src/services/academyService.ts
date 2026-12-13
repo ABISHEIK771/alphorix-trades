@@ -39,6 +39,25 @@ import type {
   UserProfile,
 } from '../types/academy';
 
+async function parseJsonResponseSafely<T>(
+  res: Response,
+  fallbackError: string
+): Promise<T | null> {
+  const rawText = await res.text();
+  if (!rawText) return null;
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    if (res.status === 413) {
+      throw new Error('Uploaded file exceeds the server request size limit.');
+    }
+    if (res.status === 404) {
+      throw new Error('Backend API (/api/*) is unreachable on this domain.');
+    }
+    throw new Error(fallbackError);
+  }
+}
+
 export interface RegistrationFormValues {
   displayName: string;
   countryCode: string;
@@ -144,9 +163,13 @@ export async function updateStudentProfile(
   updates: Pick<UserProfile, 'displayName' | 'countryCode' | 'phone' | 'city' | 'address' | 'experienceLevel'>
 ): Promise<void> {
   const path = `users/${uid}`;
+  const cleanName = updates.displayName.trim().slice(0, 80);
+  if (cleanName.length < 2) {
+    throw new Error('Full name must be at least 2 characters.');
+  }
   try {
     await updateDoc(doc(db, 'users', uid), {
-      displayName: updates.displayName.trim().slice(0, 80),
+      displayName: cleanName,
       countryCode: (updates.countryCode || '+91').trim().slice(0, 10),
       phone: updates.phone.trim().slice(0, 20),
       city: updates.city.trim().slice(0, 60),
@@ -316,9 +339,12 @@ export async function uploadPaymentQrImage(file: File): Promise<string> {
     },
     body: file,
   });
-  const data = (await res.json()) as { url?: string; error?: string };
-  if (!res.ok || !data.url) {
-    throw new Error(data.error || 'Failed to upload QR code image.');
+  const data = await parseJsonResponseSafely<{ url?: string; error?: string }>(
+    res,
+    'Failed to upload QR code image.'
+  );
+  if (!res.ok || !data?.url) {
+    throw new Error(data?.error || 'Failed to upload QR code image.');
   }
   return data.url;
 }
@@ -349,12 +375,12 @@ export async function adminSaveMentorshipSettings(
   try {
     await setDoc(doc(db, 'settings', 'mentorship'), {
       id: 'mentorship',
-      batchNumber: Math.max(1, Math.round(settings.batchNumber)),
-      batchSlotSize: Math.max(1, Math.round(settings.batchSlotSize || 10)),
-      totalCapacity: Math.max(0, Math.round(settings.totalCapacity)),
-      filledSlots: Math.max(0, Math.round(settings.filledSlots)),
+      batchNumber: Math.max(1, Math.round(Number(settings.batchNumber) || 1)),
+      batchSlotSize: Math.max(1, Math.round(Number(settings.batchSlotSize) || 10)),
+      totalCapacity: Math.max(0, Math.round(Number(settings.totalCapacity) || 0)),
+      filledSlots: Math.max(0, Math.round(Number(settings.filledSlots) || 0)),
       manuallyClosed: Boolean(settings.manuallyClosed),
-      whatsappGroupLink: settings.whatsappGroupLink.trim().slice(0, 300),
+      whatsappGroupLink: (settings.whatsappGroupLink || '').trim().slice(0, 300),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -637,45 +663,81 @@ export async function adminSyncBaselineCatalog(): Promise<{ coursesSynced: numbe
 
 export async function adminSaveCourse(course: Course, isNew: boolean): Promise<void> {
   const path = `courses/${course.id}`;
+  const cleanTitle = course.title.trim().slice(0, 120);
+  const cleanSubtitle = course.subtitle.trim().slice(0, 220);
+  const cleanCategory = course.category.trim().slice(0, 60);
+  const cleanDescription = course.description.trim().slice(0, 2000);
+  const rawInstructorBio = (course.instructorBio || '').trim();
+  const cleanInstructorBio =
+    rawInstructorBio.length >= 10
+      ? rawInstructorBio.slice(0, 600)
+      : 'Structured ICT & institutional liquidity trading education at alphorix Trading Academy.';
+
+  if (cleanTitle.length < 3) {
+    throw new Error('Course title must be at least 3 characters.');
+  }
+  if (cleanSubtitle.length < 3) {
+    throw new Error('Course subtitle must be at least 3 characters.');
+  }
+  if (cleanCategory.length < 2) {
+    throw new Error('Course category must be at least 2 characters.');
+  }
+  if (cleanDescription.length < 10) {
+    throw new Error('Course full description must be at least 10 characters.');
+  }
+
+  const safeDurationHours = Math.max(0.5, Math.min(500, Number(course.durationHours) || 1));
+  const safeLessonCount = Math.max(0, Math.min(200, Math.round(Number(course.lessonCount) || 0)));
+  const safePriceInr = Math.max(0, Math.min(500000, Math.round(Number(course.priceInr) || 0)));
+  const safeOriginalPriceInr = Math.max(
+    0,
+    Math.min(500000, Math.round(Number(course.originalPriceInr) || 0))
+  );
+
   try {
     const ref = doc(db, 'courses', course.id);
     const existingSnap = isNew ? null : await getDoc(ref);
     if (isNew || !existingSnap?.exists()) {
       await setDoc(ref, {
         ...course,
-        title: course.title.trim().slice(0, 120),
-        subtitle: course.subtitle.trim().slice(0, 220),
-        category: course.category.trim().slice(0, 60),
-        description: course.description.trim().slice(0, 2000),
-        durationHours: Math.max(0.5, Number(course.durationHours) || 1),
-        lessonCount: Math.max(0, Math.round(course.lessonCount)),
-        priceInr: Math.max(0, Math.round(course.priceInr)),
-        originalPriceInr: Math.max(0, Math.round(course.originalPriceInr)),
-        curriculumPreview: course.curriculumPreview.slice(0, 20),
-        outcomes: course.outcomes.slice(0, 10),
+        title: cleanTitle,
+        subtitle: cleanSubtitle,
+        category: cleanCategory,
+        description: cleanDescription,
+        durationHours: safeDurationHours,
+        lessonCount: safeLessonCount,
+        priceInr: safePriceInr,
+        originalPriceInr: safeOriginalPriceInr,
+        thumbnailUrl: (course.thumbnailUrl || '').slice(0, 300),
+        svgMotif: (course.svgMotif || 'trend-grid').slice(0, 40),
+        instructorName: (course.instructorName || 'alphorix Academy').trim().slice(0, 80),
+        instructorTitle: (course.instructorTitle || 'alphorix Trading Academy').trim().slice(0, 100),
+        instructorBio: cleanInstructorBio,
+        curriculumPreview: (course.curriculumPreview || []).slice(0, 20),
+        outcomes: (course.outcomes || []).slice(0, 10),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(ref, {
-        title: course.title.trim().slice(0, 120),
-        subtitle: course.subtitle.trim().slice(0, 220),
-        category: course.category.trim().slice(0, 60),
-        description: course.description.trim().slice(0, 2000),
+        title: cleanTitle,
+        subtitle: cleanSubtitle,
+        category: cleanCategory,
+        description: cleanDescription,
         difficulty: course.difficulty,
-        durationHours: Math.max(0.5, Number(course.durationHours) || 1),
-        lessonCount: Math.max(0, Math.round(course.lessonCount)),
-        priceInr: Math.max(0, Math.round(course.priceInr)),
-        originalPriceInr: Math.max(0, Math.round(course.originalPriceInr)),
-        thumbnailUrl: course.thumbnailUrl.slice(0, 300),
-        svgMotif: course.svgMotif.slice(0, 40),
-        instructorName: course.instructorName.trim().slice(0, 80),
-        instructorTitle: course.instructorTitle.trim().slice(0, 100),
-        instructorBio: course.instructorBio.trim().slice(0, 600),
-        curriculumPreview: course.curriculumPreview.slice(0, 20),
-        outcomes: course.outcomes.slice(0, 10),
-        published: course.published,
-        featured: course.featured,
+        durationHours: safeDurationHours,
+        lessonCount: safeLessonCount,
+        priceInr: safePriceInr,
+        originalPriceInr: safeOriginalPriceInr,
+        thumbnailUrl: (course.thumbnailUrl || '').slice(0, 300),
+        svgMotif: (course.svgMotif || 'trend-grid').slice(0, 40),
+        instructorName: (course.instructorName || 'alphorix Academy').trim().slice(0, 80),
+        instructorTitle: (course.instructorTitle || 'alphorix Trading Academy').trim().slice(0, 100),
+        instructorBio: cleanInstructorBio,
+        curriculumPreview: (course.curriculumPreview || []).slice(0, 20),
+        outcomes: (course.outcomes || []).slice(0, 10),
+        published: Boolean(course.published),
+        featured: Boolean(course.featured),
         updatedAt: serverTimestamp(),
       });
     }
@@ -713,6 +775,16 @@ async function ensureCourseLessonsSeeded(courseId: string): Promise<void> {
 
 export async function adminSaveLesson(courseId: string, lesson: Lesson, isNew: boolean): Promise<void> {
   const path = `courses/${courseId}/lessons/${lesson.id}`;
+  const cleanTitle = lesson.title.trim().slice(0, 140);
+  const cleanModule = lesson.moduleTitle.trim().slice(0, 100) || 'Module 01';
+  const rawSummary = lesson.summary.trim();
+  const cleanSummary =
+    rawSummary.length >= 10
+      ? rawSummary.slice(0, 1500)
+      : `${cleanTitle || 'Lesson'} — stage training module.`.slice(0, 1500);
+  const safeOrderIndex = Math.max(0, Math.min(200, Math.round(Number(lesson.orderIndex) || 0)));
+  const safeDurationMinutes = Math.max(1, Math.min(600, Math.round(Number(lesson.durationMinutes) || 1)));
+
   try {
     await ensureCourseLessonsSeeded(courseId);
     const ref = doc(db, 'courses', courseId, 'lessons', lesson.id);
@@ -721,10 +793,12 @@ export async function adminSaveLesson(courseId: string, lesson: Lesson, isNew: b
       await setDoc(ref, {
         ...lesson,
         courseId,
-        title: lesson.title.trim().slice(0, 140),
-        moduleTitle: lesson.moduleTitle.trim().slice(0, 100),
-        summary: lesson.summary.trim().slice(0, 1500),
-        keyPoints: lesson.keyPoints.slice(0, 12),
+        moduleTitle: cleanModule,
+        title: cleanTitle,
+        orderIndex: safeOrderIndex,
+        durationMinutes: safeDurationMinutes,
+        summary: cleanSummary,
+        keyPoints: (lesson.keyPoints || []).slice(0, 12),
         videoUrl: lesson.videoUrl.trim().slice(0, 300),
         resourceTitle: lesson.resourceTitle.trim().slice(0, 120),
         resourceContent: lesson.resourceContent.slice(0, 8000),
@@ -733,12 +807,12 @@ export async function adminSaveLesson(courseId: string, lesson: Lesson, isNew: b
       });
     } else {
       await updateDoc(ref, {
-        moduleTitle: lesson.moduleTitle.trim().slice(0, 100),
-        title: lesson.title.trim().slice(0, 140),
-        orderIndex: Math.max(0, Math.round(lesson.orderIndex)),
-        durationMinutes: Math.max(1, Math.round(lesson.durationMinutes)),
-        summary: lesson.summary.trim().slice(0, 1500),
-        keyPoints: lesson.keyPoints.slice(0, 12),
+        moduleTitle: cleanModule,
+        title: cleanTitle,
+        orderIndex: safeOrderIndex,
+        durationMinutes: safeDurationMinutes,
+        summary: cleanSummary,
+        keyPoints: (lesson.keyPoints || []).slice(0, 12),
         videoUrl: lesson.videoUrl.trim().slice(0, 300),
         resourceTitle: lesson.resourceTitle.trim().slice(0, 120),
         resourceContent: lesson.resourceContent.slice(0, 8000),
@@ -784,6 +858,10 @@ export async function uploadLessonVideo(
     };
 
     xhr.onload = () => {
+      if (xhr.status === 413) {
+        reject(new Error('Video exceeds the hosting upload size limit (150 MB locally, 4.5 MB on Vercel serverless).'));
+        return;
+      }
       try {
         const data = JSON.parse(xhr.responseText || '{}') as { url?: string; error?: string };
         if (xhr.status >= 200 && xhr.status < 300 && data.url) {
@@ -842,6 +920,15 @@ export async function adminFetchAllCoupons(): Promise<Coupon[]> {
 
 export async function adminSaveCoupon(coupon: Omit<Coupon, 'createdAt' | 'updatedAt' | 'usedCount'>, isNew: boolean): Promise<void> {
   const code = coupon.code.trim().toUpperCase();
+  if (!/^[A-Z0-9_-]{3,24}$/.test(code)) {
+    throw new Error('Coupon code must be 3–24 uppercase letters, numbers, underscores, or hyphens.');
+  }
+  const safeDiscountValue = Math.max(1, Math.min(100000, Math.round(Number(coupon.discountValue) || 1)));
+  if (coupon.discountType === 'percent' && safeDiscountValue > 100) {
+    throw new Error('Percentage discount cannot exceed 100%.');
+  }
+  const safeMinOrder = Math.max(0, Math.min(500000, Math.round(Number(coupon.minOrderInr) || 0)));
+  const safeMaxDiscount = Math.max(0, Math.min(500000, Math.round(Number(coupon.maxDiscountInr) || 0)));
   const path = `coupons/${code}`;
   try {
     const ref = doc(db, 'coupons', code);
@@ -849,6 +936,11 @@ export async function adminSaveCoupon(coupon: Omit<Coupon, 'createdAt' | 'update
       await setDoc(ref, {
         ...coupon,
         code,
+        discountValue: safeDiscountValue,
+        minOrderInr: safeMinOrder,
+        maxDiscountInr: safeMaxDiscount,
+        active: Boolean(coupon.active),
+        description: (coupon.description || '').slice(0, 160),
         usedCount: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -856,11 +948,11 @@ export async function adminSaveCoupon(coupon: Omit<Coupon, 'createdAt' | 'update
     } else {
       await updateDoc(ref, {
         discountType: coupon.discountType,
-        discountValue: Math.round(coupon.discountValue),
-        minOrderInr: Math.round(coupon.minOrderInr),
-        maxDiscountInr: Math.round(coupon.maxDiscountInr),
-        active: coupon.active,
-        description: coupon.description.slice(0, 160),
+        discountValue: safeDiscountValue,
+        minOrderInr: safeMinOrder,
+        maxDiscountInr: safeMaxDiscount,
+        active: Boolean(coupon.active),
+        description: (coupon.description || '').slice(0, 160),
         updatedAt: serverTimestamp(),
       });
     }
@@ -1070,8 +1162,11 @@ export async function fetchPaymentEmailStatus(): Promise<PaymentEmailStatus> {
   try {
     const res = await fetch('/api/payments/config');
     if (!res.ok) return 'unconfigured';
-    const data = (await res.json()) as { emailStatus?: PaymentEmailStatus };
-    return data.emailStatus || 'unconfigured';
+    const data = await parseJsonResponseSafely<{ emailStatus?: PaymentEmailStatus }>(
+      res,
+      'Could not read payment config.'
+    );
+    return data?.emailStatus || 'unconfigured';
   } catch {
     return 'unconfigured';
   }
@@ -1086,7 +1181,10 @@ export async function fetchAdminEmailDiagnostics(): Promise<AdminEmailDiagnostic
       headers: { Authorization: `Bearer ${idToken}` },
     });
     if (!res.ok) return null;
-    return (await res.json()) as AdminEmailDiagnostics;
+    return await parseJsonResponseSafely<AdminEmailDiagnostics>(
+      res,
+      'Could not read email diagnostics.'
+    );
   } catch {
     return null;
   }
@@ -1112,24 +1210,27 @@ export async function adminSendTestEmail(toEmail: string): Promise<{
       },
       body: JSON.stringify({ toEmail }),
     });
-    const data = (await res.json()) as {
+    const data = await parseJsonResponseSafely<{
       sent?: boolean;
       reason?: string | null;
       detail?: string;
       error?: string;
       emailStatus?: PaymentEmailStatus;
-    };
+    }>(res, 'Could not run email test.');
     if (!res.ok) {
-      return { sent: false, detail: data.error || 'Could not run email test.' };
+      return { sent: false, detail: data?.error || 'Could not run email test.' };
     }
     return {
-      sent: Boolean(data.sent),
-      reason: data.reason,
-      detail: data.detail,
-      emailStatus: data.emailStatus,
+      sent: Boolean(data?.sent),
+      reason: data?.reason,
+      detail: data?.detail,
+      emailStatus: data?.emailStatus,
     };
-  } catch {
-    return { sent: false, detail: 'Network error while testing email delivery.' };
+  } catch (err) {
+    return {
+      sent: false,
+      detail: err instanceof Error ? err.message : 'Network error while testing email delivery.',
+    };
   }
 }
 
@@ -1157,12 +1258,13 @@ export async function triggerAutomatedWelcomeEmail(
       body: JSON.stringify({ studentName, isExplicitSignup }),
     });
     if (!res.ok) return { sent: false, reason: 'request_failed' };
-    return (await res.json()) as {
+    const data = await parseJsonResponseSafely<{
       sent: boolean;
       alreadySent?: boolean;
       reason?: string | null;
       recipientHint?: string;
-    };
+    }>(res, 'Welcome email response error.');
+    return data || { sent: false, reason: 'empty_response' };
   } catch {
     return { sent: false, reason: 'network_error' };
   }
@@ -1191,11 +1293,12 @@ export async function adminSendPaymentEmail(params: {
       body: JSON.stringify(params),
     });
     if (!res.ok) return { sent: false, mode: 'manual_gmail', reason: 'request_failed' };
-    return (await res.json()) as {
+    const data = await parseJsonResponseSafely<{
       sent: boolean;
       mode: 'gmail_smtp' | 'manual_gmail';
       reason?: string | null;
-    };
+    }>(res, 'Payment notification error.');
+    return data || { sent: false, mode: 'manual_gmail', reason: 'empty_response' };
   } catch {
     return { sent: false, mode: 'manual_gmail', reason: 'network_error' };
   }

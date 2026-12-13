@@ -1076,9 +1076,14 @@ export const EnrollmentFlowPage: React.FC<EnrollmentFlowPageProps> = ({
                   disabled={!accountReady || !agreedTerms || savingAccount}
                   onClick={async () => {
                     setSavingAccount(true);
+                    setAccountError('');
                     try {
                       const ok = await persistProfileIfNeeded();
                       if (ok) onProceedToPayment(activeCourse);
+                    } catch (err) {
+                      setAccountError(
+                        err instanceof Error ? err.message : 'Unable to save student details.'
+                      );
                     } finally {
                       setSavingAccount(false);
                     }

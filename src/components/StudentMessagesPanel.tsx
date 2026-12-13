@@ -45,10 +45,13 @@ export const StudentMessagesPanel: React.FC<StudentMessagesPanelProps> = ({
   const [errorMsg, setErrorMsg] = React.useState('');
 
   const handleRefresh = async () => {
+    setErrorMsg('');
     setRefreshing(true);
     try {
       const fresh = await fetchStudentSupportMessages(user.uid);
       onMessagesChanged(fresh);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to refresh inbox right now.');
     } finally {
       setRefreshing(false);
     }
@@ -95,11 +98,14 @@ export const StudentMessagesPanel: React.FC<StudentMessagesPanelProps> = ({
   };
 
   const handleMarkResolved = async (messageId: string) => {
+    setErrorMsg('');
     setResolvingId(messageId);
     try {
       await studentResolveSupportMessage(messageId);
       const fresh = await fetchStudentSupportMessages(user.uid);
       onMessagesChanged(fresh);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to mark message as resolved.');
     } finally {
       setResolvingId(null);
     }

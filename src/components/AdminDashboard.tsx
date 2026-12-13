@@ -116,6 +116,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Course Editor State
   const [editingCourse, setEditingCourse] = React.useState<Course | null>(null);
   const [isNewCourse, setIsNewCourse] = React.useState(false);
+  const [courseBusy, setCourseBusy] = React.useState(false);
+  const [courseActionError, setCourseActionError] = React.useState('');
 
   // Lesson Manager State
   const [selectedCourseForLessons, setSelectedCourseForLessons] = React.useState<string>(
@@ -144,6 +146,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [emailStatus, setEmailStatus] = React.useState<PaymentEmailStatus>('unconfigured');
   const [emailDiagnostics, setEmailDiagnostics] = React.useState<AdminEmailDiagnostics | null>(null);
   const [busyOrderId, setBusyOrderId] = React.useState<string | null>(null);
+  const [busyEnrollmentId, setBusyEnrollmentId] = React.useState<string | null>(null);
 
   // Free Preview Videos Manager State
   const [freeVideos, setFreeVideos] = React.useState<FreeVideo[]>([]);
@@ -379,6 +382,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const openNewCourseForm = () => {
+    setCourseActionError('');
     setIsNewCourse(true);
     setEditingCourse({
       id: '',
@@ -395,7 +399,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       svgMotif: 'trend-grid',
       instructorName: 'alphorix Academy',
       instructorTitle: 'alphorix Trading Academy',
-      instructorBio: '',
+      instructorBio:
+        'Structured price-action and disciplined trading instruction by alphorix Trading Academy.',
       curriculumPreview: [],
       outcomes: [],
       published: true,
@@ -405,14 +410,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleSaveCourseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingCourse) return;
-    const courseToSave: Course = {
-      ...editingCourse,
-      id: isNewCourse ? sanitizeId(editingCourse.title || `course-${Date.now()}`) : editingCourse.id,
-    };
-    await adminSaveCourse(courseToSave, isNewCourse);
-    setEditingCourse(null);
-    await onRefreshCourses();
+    if (!editingCourse || courseBusy) return;
+    setCourseActionError('');
+    setCourseBusy(true);
+    try {
+      const courseToSave: Course = {
+        ...editingCourse,
+        id: isNewCourse ? sanitizeId(editingCourse.title || `course-${Date.now()}`) : editingCourse.id,
+      };
+      await adminSaveCourse(courseToSave, isNewCourse);
+      setEditingCourse(null);
+      await onRefreshCourses();
+    } catch (err) {
+      setCourseActionError(err instanceof Error ? err.message : 'Unable to save course.');
+    } finally {
+      setCourseBusy(false);
+    }
   };
 
   const resetLessonForm = () => {
@@ -614,22 +627,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!couponCode.trim()) return;
     setCouponStatusMsg('');
     const normalized = couponCode.trim().toUpperCase();
-    await adminSaveCoupon(
-      {
-        code: normalized,
-        discountType: couponType,
-        discountValue: Number(couponValue) || 10,
-        minOrderInr: Number(couponMinOrder) || 0,
-        maxDiscountInr: couponType === 'percent' ? 3000 : Number(couponValue) || 500,
-        active: true,
-        description: couponDesc || 'Promotional academy discount',
-      },
-      true
-    );
-    setCouponCode('');
-    setCouponDesc('');
-    await loadAdminData();
-    setCouponStatusMsg(`Coupon ${normalized} created and active.`);
+    setCouponBusyCode(normalized);
+    try {
+      await adminSaveCoupon(
+        {
+          code: normalized,
+          discountType: couponType,
+          discountValue: Number(couponValue) || 10,
+          minOrderInr: Number(couponMinOrder) || 0,
+          maxDiscountInr: couponType === 'percent' ? 3000 : Number(couponValue) || 500,
+          active: true,
+          description: couponDesc || 'Promotional academy discount',
+        },
+        true
+      );
+      setCouponCode('');
+      setCouponDesc('');
+      await loadAdminData();
+      setCouponStatusMsg(`Coupon ${normalized} created and active.`);
+    } catch (err) {
+      setCouponStatusMsg(err instanceof Error ? err.message : `Unable to create coupon ${normalized}.`);
+    } finally {
+      setCouponBusyCode(null);
+    }
   };
 
   const handleDeleteCoupon = async (code: string) => {
@@ -909,6 +929,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleToggleStudentAccess = async (enr: Enrollment) => {
+    if (busyEnrollmentId === enr.enrollmentId) return;
     const currentlyUnlocked = enr.status === 'active' || enr.status === 'completed';
     const matchingOrder = orders.find((o) => o.orderId === enr.orderId);
     const matchingStudent = students.find((s) => s.uid === enr.userId);
@@ -918,6 +939,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       matchingOrder?.userEmail || matchingStudent?.email || enr.userEmail;
 
     setPaymentActionMsg('');
+    setBusyEnrollmentId(enr.enrollmentId);
     try {
       await adminUpdatePaymentDecision({
         orderId: enr.orderId,
@@ -958,6 +980,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       );
     } catch (err) {
       setPaymentActionMsg(err instanceof Error ? err.message : 'Unable to update course access.');
+    } finally {
+      setBusyEnrollmentId(null);
     }
   };
 
@@ -1211,6 +1235,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </button>
             </div>
 
+            {!editingCourse && courseActionError && (
+              <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+                {courseActionError}
+              </div>
+            )}
+
             {editingCourse && (
               <form
                 onSubmit={handleSaveCourseSubmit}
@@ -1314,17 +1344,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     Featured
                   </label>
                 </div>
+                {courseActionError && (
+                  <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+                    {courseActionError}
+                  </div>
+                )}
                 <div className="flex gap-3">
                   <button
                     type="submit"
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-lg"
+                    disabled={courseBusy}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium rounded-lg"
                   >
-                    Save Course
+                    {courseBusy ? 'Saving...' : 'Save Course'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEditingCourse(null)}
-                    className="px-4 py-2 border border-white/15 text-slate-300 text-xs rounded-lg"
+                    disabled={courseBusy}
+                    onClick={() => {
+                      setCourseActionError('');
+                      setEditingCourse(null);
+                    }}
+                    className="px-4 py-2 border border-white/15 text-slate-300 text-xs rounded-lg disabled:opacity-50"
                   >
                     Cancel
                   </button>
@@ -1360,6 +1400,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            setCourseActionError('');
                             setIsNewCourse(false);
                             setEditingCourse(c);
                           }}
@@ -1370,11 +1411,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={courseBusy}
                           onClick={async () => {
-                            await adminDeleteCourse(c.id);
-                            await onRefreshCourses();
+                            setCourseActionError('');
+                            setCourseBusy(true);
+                            try {
+                              await adminDeleteCourse(c.id);
+                              if (editingCourse?.id === c.id) setEditingCourse(null);
+                              await onRefreshCourses();
+                            } catch (err) {
+                              setCourseActionError(err instanceof Error ? err.message : 'Unable to delete course.');
+                            } finally {
+                              setCourseBusy(false);
+                            }
                           }}
-                          className="p-1.5 border border-white/10 rounded text-red-400 hover:bg-red-500/10 inline-flex"
+                          className="p-1.5 border border-white/10 rounded text-red-400 hover:bg-red-500/10 disabled:opacity-50 inline-flex"
                           aria-label={`Delete ${c.title}`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1595,10 +1646,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <button
                               type="button"
                               onClick={async () => {
-                                await adminDeleteFreeVideo(vid.id);
-                                if (editingFreeVideo?.id === vid.id) resetFreeVideoForm();
-                                setFreeVideos(await fetchFreeVideos(true));
-                                await onRefreshCourses();
+                                setFreeVideoErr('');
+                                try {
+                                  await adminDeleteFreeVideo(vid.id);
+                                  if (editingFreeVideo?.id === vid.id) resetFreeVideoForm();
+                                  setFreeVideos(await fetchFreeVideos(true));
+                                  await onRefreshCourses();
+                                } catch (err) {
+                                  setFreeVideoErr(
+                                    err instanceof Error ? err.message : 'Unable to delete concept video.'
+                                  );
+                                }
                               }}
                               className="p-1.5 text-red-400 hover:bg-red-500/10 rounded"
                               aria-label={`Delete ${vid.title}`}
@@ -1815,9 +1873,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            await adminDeleteLesson(selectedCourseForLessons, l.id);
-                            if (editingLesson?.id === l.id) resetLessonForm();
-                            setLessons(await fetchCourseLessons(selectedCourseForLessons));
+                            setLessonError('');
+                            try {
+                              await adminDeleteLesson(selectedCourseForLessons, l.id);
+                              if (editingLesson?.id === l.id) resetLessonForm();
+                              setLessons(await fetchCourseLessons(selectedCourseForLessons));
+                            } catch (err) {
+                              setLessonError(err instanceof Error ? err.message : 'Unable to delete lesson.');
+                            }
                           }}
                           className="p-1.5 text-red-400 hover:bg-red-500/10 rounded"
                           aria-label={`Delete ${l.title}`}
@@ -2027,14 +2090,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     </div>
                                     <button
                                       type="button"
+                                      disabled={busyEnrollmentId === enr.enrollmentId}
                                       onClick={() => void handleToggleStudentAccess(enr)}
-                                      className={`px-2.5 py-1 rounded text-[11px] font-medium border transition-colors ${
+                                      className={`px-2.5 py-1 rounded text-[11px] font-medium border transition-colors disabled:opacity-50 ${
                                         unlocked
                                           ? 'border-red-500/30 text-red-300 hover:bg-red-500/10'
                                           : 'border-emerald-500/40 bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30'
                                       }`}
                                     >
-                                      {unlocked ? 'Revoke Access' : 'Give Video Access'}
+                                      {busyEnrollmentId === enr.enrollmentId
+                                        ? 'Updating...'
+                                        : unlocked
+                                          ? 'Revoke Access'
+                                          : 'Give Video Access'}
                                     </button>
                                   </div>
                                 );
@@ -2416,18 +2484,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
+                            setPaymentSettingsMsg('');
+                            const prevQr = paymentSettings.qrCodeUrl;
                             const cleared = { ...paymentSettings, qrCodeUrl: '' };
                             setPaymentSettings(cleared);
-                            await adminSavePaymentSettings({
-                              payeeName: cleared.payeeName,
-                              upiId: cleared.upiId,
-                              bankName: cleared.bankName,
-                              accountNumber: cleared.accountNumber,
-                              ifscCode: cleared.ifscCode,
-                              instructions: cleared.instructions,
-                              qrCodeUrl: '',
-                            });
-                            setPaymentSettingsMsg('Payment QR image cleared back to placeholder gap.');
+                            try {
+                              await adminSavePaymentSettings({
+                                payeeName: cleared.payeeName,
+                                upiId: cleared.upiId,
+                                bankName: cleared.bankName,
+                                accountNumber: cleared.accountNumber,
+                                ifscCode: cleared.ifscCode,
+                                instructions: cleared.instructions,
+                                qrCodeUrl: '',
+                              });
+                              setPaymentSettingsMsg('Payment QR image cleared back to placeholder gap.');
+                            } catch (err) {
+                              setPaymentSettings({ ...cleared, qrCodeUrl: prevQr });
+                              setPaymentSettingsMsg(
+                                err instanceof Error ? err.message : 'Unable to clear QR image.'
+                              );
+                            }
                           }}
                           className="px-3 py-1.5 border border-white/15 hover:bg-white/5 text-slate-300 text-xs rounded-lg"
                         >
@@ -2713,6 +2790,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   await loadAdminData();
                                   setCouponStatusMsg(
                                     `Coupon ${cp.code} ${!cp.active ? 'enabled' : 'disabled'}.`
+                                  );
+                                } catch (err) {
+                                  setCouponStatusMsg(
+                                    err instanceof Error ? err.message : `Unable to update coupon ${cp.code}.`
                                   );
                                 } finally {
                                   setCouponBusyCode(null);
