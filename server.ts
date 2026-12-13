@@ -15,9 +15,10 @@ import {
 } from './emailTemplates.ts';
 import { BASELINE_PRICING } from './src/data/baselinePricing.ts';
 
-dotenv.config();
-
 const IS_VERCEL = Boolean(process.env.VERCEL);
+if (!IS_VERCEL) {
+  dotenv.config();
+}
 
 function ensureDirSafe(dirPath: string): void {
   try {
@@ -35,10 +36,39 @@ interface FirebaseConfigFile {
   firestoreDatabaseId?: string;
 }
 
-const configPathCwd = path.resolve(process.cwd(), 'firebase-applet-config.json');
-const configPathDir = path.resolve(import.meta.dirname, 'firebase-applet-config.json');
-const configPath = fs.existsSync(configPathCwd) ? configPathCwd : configPathDir;
-const firebaseConfig: FirebaseConfigFile = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+const DEFAULT_PUBLIC_FIREBASE_CONFIG: FirebaseConfigFile = {
+  projectId: 'warm-biplane-cv85f',
+  appId: '1:13405239204:web:ed3d3b63ad14e065c3b331',
+  firestoreDatabaseId: 'ai-studio-daf3be92-9356-4b72-83cd-4ae49e4d6e37',
+};
+
+function loadFirebaseConfig(): FirebaseConfigFile {
+  const candidateDirs: string[] = [process.cwd()];
+  if (typeof __dirname === 'string' && __dirname) {
+    candidateDirs.push(__dirname);
+  }
+
+  for (const dir of candidateDirs) {
+    try {
+      const candidate = path.resolve(dir, 'firebase-applet-config.json');
+      if (fs.existsSync(candidate)) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf-8')) as Partial<FirebaseConfigFile>;
+        if (parsed && typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+          return {
+            projectId: parsed.projectId.trim(),
+            appId: parsed.appId,
+            firestoreDatabaseId: parsed.firestoreDatabaseId,
+          };
+        }
+      }
+    } catch {
+      // Try next candidate path or fallback
+    }
+  }
+  return DEFAULT_PUBLIC_FIREBASE_CONFIG;
+}
+
+const firebaseConfig: FirebaseConfigFile = loadFirebaseConfig();
 
 const adminApp = getApps().length
   ? getApp()
@@ -1679,7 +1709,8 @@ async function startServer() {
   await ensureSmtpVerifiedOnce();
 
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = (await import(vitePkg)) as typeof import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
