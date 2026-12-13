@@ -2,8 +2,8 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/index.ts": {
-      "includeFiles": "{firebase-applet-config.json,emailTemplates.ts,src/data/baselinePricing.ts}",
+    "api/index.mjs": {
+      "includeFiles": "firebase-applet-config.json",
       "maxDuration": 30
     }
   },

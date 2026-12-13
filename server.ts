@@ -746,6 +746,14 @@ function resolveSafeImageExtension(contentTypeHeader: string, filenameHeader: st
 const app = express();
 app.use(express.json({ limit: '64kb' }));
 
+function wrapAsyncRoute(
+  fn: (req: express.Request, res: express.Response, next: express.NextFunction) => Promise<void>
+): express.RequestHandler {
+  return (req, res, next) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
 let smtpInitPromise: Promise<void> | null = null;
 function ensureSmtpVerifiedOnce(): Promise<void> {
   if (!smtpInitPromise) {
@@ -806,7 +814,7 @@ app.use(
   }
 );
 
-app.post('/api/admin/upload-image', async (req, res) => {
+app.post('/api/admin/upload-image', wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {
     res.status(401).json({ error: 'Authentication required to upload QR image.' });
@@ -914,9 +922,9 @@ app.post('/api/admin/upload-image', async (req, res) => {
       }
     });
   });
-});
+}));
 
-app.post('/api/admin/upload-video', async (req, res) => {
+app.post('/api/admin/upload-video', wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {
     res.status(401).json({ error: 'Authentication required to upload course videos.' });
@@ -1024,7 +1032,7 @@ app.post('/api/admin/upload-video', async (req, res) => {
       }
     });
   });
-});
+}));
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -1048,7 +1056,7 @@ app.get('/api/payments/config', (_req, res) => {
   });
 });
 
-app.get('/api/admin/email-diagnostics', async (req, res) => {
+app.get('/api/admin/email-diagnostics', wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {
     res.status(401).json({ error: 'Authentication required.' });
@@ -1072,9 +1080,9 @@ app.get('/api/admin/email-diagnostics', async (req, res) => {
     welcomeSentCount: sentWelcomeUids.size,
     recentLogs: recentEmailLogs.slice(0, 10),
   });
-});
+}));
 
-app.post('/api/admin/test-email', async (req, res) => {
+app.post('/api/admin/test-email', wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {
     res.status(401).json({ error: 'Authentication required.' });
@@ -1120,9 +1128,9 @@ app.post('/api/admin/test-email', async (req, res) => {
       : smtpLastError || 'Email credentials are not configured or valid yet.',
     emailStatus: effectiveStatus,
   });
-});
+}));
 
-app.post('/api/email/welcome', async (req, res) => {
+app.post('/api/email/welcome', wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {
     res.status(401).json({ error: 'Authentication required to send welcome email.' });
@@ -1196,9 +1204,9 @@ app.post('/api/email/welcome', async (req, res) => {
   } finally {
     pendingWelcomeUids.delete(uid);
   }
-});
+}));
 
-app.post('/api/payments/validate-coupon', async (req, res) => {
+app.post('/api/payments/validate-coupon', wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {
     res.status(401).json({ error: 'Authentication required to validate coupons.' });
@@ -1223,9 +1231,9 @@ app.post('/api/payments/validate-coupon', async (req, res) => {
     gstInr,
     totalInr,
   });
-});
+}));
 
-app.post('/api/payments/create-order', async (req, res) => {
+app.post('/api/payments/create-order', wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {
     res.status(401).json({ error: 'Please sign in before creating an order.' });
@@ -1371,9 +1379,9 @@ app.post('/api/payments/create-order', async (req, res) => {
     couponCode: couponEval.valid ? couponEval.code : '',
     orderToken,
   });
-});
+}));
 
-app.post('/api/payments/verify', async (req, res) => {
+app.post('/api/payments/verify', wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {
     res.status(401).json({ error: 'Authentication required to verify payment.' });
@@ -1601,9 +1609,9 @@ app.post('/api/payments/verify', async (req, res) => {
     couponCode: claims.couponCode,
     paymentMethod: claims.paymentMethod,
   });
-});
+}));
 
-app.post('/api/admin/notify-payment', async (req, res) => {
+app.post('/api/admin/notify-payment', wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {
     res.status(401).json({ error: 'Authentication required.' });
@@ -1667,7 +1675,7 @@ app.post('/api/admin/notify-payment', async (req, res) => {
     reason: emailRes.reason,
     mode: emailRes.sent ? 'gmail_smtp' : 'manual_gmail',
   });
-});
+}));
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found.' });
@@ -1692,6 +1700,7 @@ app.use(
           ? errObj.statusCode
           : 500;
     if (req.path.startsWith('/api')) {
+      console.error('[API Error]', status, req.path, errObj?.message || err);
       const msg =
         errObj?.type === 'entity.parse.failed'
           ? 'Invalid JSON request body.'
