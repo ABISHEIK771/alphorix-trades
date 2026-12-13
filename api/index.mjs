@@ -1,6 +1,38 @@
-import app from './_server.mjs';
+let cachedAppPromise = null;
 
-export default function handler(req, res) {
+async function getServerApp() {
+  if (!cachedAppPromise) {
+    cachedAppPromise = import('./_server.mjs')
+      .then((mod) => mod.default)
+      .catch((err) => {
+        cachedAppPromise = null;
+        throw err;
+      });
+  }
+  return cachedAppPromise;
+}
+
+export default async function handler(req, res) {
+  let app;
+  try {
+    app = await getServerApp();
+  } catch (loadErr) {
+    console.error('[Vercel API Boot Error]', loadErr);
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          error:
+            loadErr instanceof Error
+              ? `API initialization failed: ${loadErr.message}`
+              : 'API initialization failed.',
+        })
+      );
+    }
+    return;
+  }
+
   return new Promise((resolve) => {
     let settled = false;
     const done = () => {
@@ -64,6 +96,7 @@ export default function handler(req, res) {
         done();
       });
     } catch (err) {
+      console.error('[Vercel API Handler Error]', err);
       if (!res.headersSent) {
         res.statusCode = 500;
         res.setHeader('Content-Type', 'application/json');

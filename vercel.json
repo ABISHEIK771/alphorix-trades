@@ -3,7 +3,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.mjs": {
-      "includeFiles": "firebase-applet-config.json",
+      "includeFiles": "{firebase-applet-config.json,api/_server.mjs}",
       "maxDuration": 30
     }
   },
