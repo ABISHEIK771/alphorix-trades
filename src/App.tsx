@@ -117,10 +117,10 @@ function AcademyApp() {
     []
   );
 
-  const loadCourses = React.useCallback(async (adminFlag: boolean) => {
+  const loadCourses = React.useCallback(async (adminFlag: boolean, canReadPrivateLink = false) => {
     const [list, mSettings] = await Promise.all([
       fetchPublishedCourses(adminFlag),
-      fetchMentorshipSettings(),
+      fetchMentorshipSettings(adminFlag || canReadPrivateLink),
     ]);
     setCourses(list);
     setMentorshipSettings(mSettings);
@@ -158,8 +158,9 @@ function AcademyApp() {
       if (userProfRes.status === 'fulfilled') {
         setProfile(userProfRes.value);
       }
+      const loadedEnrollments = enrRes.status === 'fulfilled' ? enrRes.value : [];
       if (enrRes.status === 'fulfilled') {
-        setEnrollments(enrRes.value);
+        setEnrollments(loadedEnrollments);
       }
       if (ordRes.status === 'fulfilled') {
         setOrders(ordRes.value);
@@ -167,7 +168,10 @@ function AcademyApp() {
       if (certRes.status === 'fulfilled') {
         setCertificates(certRes.value);
       }
-      await loadCourses(finalAdmin);
+      const hasMentorshipAccess = loadedEnrollments.some(
+        (e) => e.courseId === 'mentorship' && (e.status === 'active' || e.status === 'completed')
+      );
+      await loadCourses(finalAdmin, hasMentorshipAccess);
       return userProfRes.status === 'fulfilled' ? userProfRes.value : null;
     },
     [loadCourses]
@@ -283,6 +287,7 @@ function AcademyApp() {
         setEnrollments([]);
         setOrders([]);
         setCertificates([]);
+        void loadCourses(false, false);
         const currentView = activeViewRef.current;
         if (currentView === 'student' || currentView === 'admin') {
           setActiveView('home');
@@ -566,7 +571,7 @@ function AcademyApp() {
             adminEmail={resolveFirebaseUserEmail(user)}
             courses={courses}
             onRefreshCourses={async () => {
-              await loadCourses(true);
+              await loadCourses(true, true);
             }}
           />
         ) : activeView === 'stages' ? (

@@ -6,6 +6,8 @@ import {
   Copy,
   CreditCard,
   Download,
+  Eye,
+  EyeOff,
   Lock,
   Mail,
   QrCode,
@@ -31,7 +33,15 @@ import type {
   PaymentSettings,
   UserProfile,
 } from '../types/academy';
-import { downloadTextFile, formatInr } from '../utils/formatters';
+import {
+  downloadTextFile,
+  formatInr,
+  maskAccountNumber,
+  maskEmail,
+  maskIfsc,
+  maskUpiId,
+  maskUtr,
+} from '../utils/formatters';
 import { getSafeImageUrl } from '../utils/mediaSource';
 
 interface CheckoutModalProps {
@@ -137,6 +147,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [gatewayOrder, setGatewayOrder] = React.useState<OrderInitResponse | null>(null);
   const [submittedOrder, setSubmittedOrder] = React.useState<OrderRecord | null>(null);
   const [emailSentNotice, setEmailSentNotice] = React.useState(false);
+  const [showBankDetails, setShowBankDetails] = React.useState(false);
+  const [showSubmittedProof, setShowSubmittedProof] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState('');
 
@@ -150,9 +162,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setGatewayOrder(null);
     setSubmittedOrder(null);
     setEmailSentNotice(false);
+    setShowBankDetails(false);
+    setShowSubmittedProof(false);
     setErrorMsg('');
-    void fetchPaymentSettings().then(setPaymentSettings);
-  }, [course]);
+    if (user) {
+      void fetchPaymentSettings().then(setPaymentSettings);
+    }
+  }, [course, user]);
 
   if (!course) return null;
 
@@ -258,6 +274,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       gatewayOrderId: string;
       gatewayPaymentId: string;
       payerUpiId?: string;
+      proofHash?: string;
       verificationSignature: string;
       emailSent?: boolean;
     }>(verifyRes, 'Payment submission could not be processed.');
@@ -290,6 +307,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       gatewayOrderId: verified.gatewayOrderId,
       gatewayPaymentId: verified.gatewayPaymentId,
       payerUpiId: verified.payerUpiId || payerUpiId.trim(),
+      proofHash: verified.proofHash,
       verificationSignature: verified.verificationSignature,
     });
 
@@ -391,13 +409,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setErrorMsg('');
 
     const cleanUpi = payerUpiId.trim();
-    const cleanRef = transactionRef.trim();
+    const cleanRef = transactionRef.trim().replace(/\s+/g, '');
     if (cleanUpi.length < 2) {
       setErrorMsg('Please enter your UPI ID or sender name used for payment.');
       return;
     }
-    if (cleanRef.length < 4) {
-      setErrorMsg('Please enter your UTR / Transaction Reference Number after sending payment.');
+    if (cleanUpi.includes('@') && !/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(cleanUpi)) {
+      setErrorMsg('Please enter a valid UPI ID (e.g. yourname@okaxis) or sender name.');
+      return;
+    }
+    if (!/^[a-zA-Z0-9_-]{6,60}$/.test(cleanRef)) {
+      setErrorMsg('Please enter a valid 6–60 character UTR / Transaction Reference ID (letters, numbers, hyphens, or underscores).');
       return;
     }
 
@@ -429,9 +451,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       '-------------------------------------------------------',
       `Receipt Number   : ${submittedOrder.receiptNumber}`,
       `Order ID         : ${submittedOrder.orderId}`,
-      `Transaction Ref  : ${submittedOrder.gatewayPaymentId}`,
+      `Transaction Ref  : ${maskUtr(submittedOrder.gatewayPaymentId)}`,
       `Student Name     : ${submittedOrder.userName}`,
-      `Student Email    : ${submittedOrder.userEmail}`,
+      `Student Email    : ${maskEmail(submittedOrder.userEmail)}`,
       `Course Requested : ${submittedOrder.courseTitle}`,
       `Payment Method   : ${submittedOrder.paymentMethod}`,
       `Course Tuition   : Rs. ${submittedOrder.subtotalInr.toLocaleString('en-IN')}`,
@@ -536,6 +558,26 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
 
             <div className="border border-white/10 rounded-lg bg-[#080D1A] p-4 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2 pb-1">
+                <span className="text-[11px] font-medium text-emerald-400">Protected Payment Summary</span>
+                <button
+                  type="button"
+                  onClick={() => setShowSubmittedProof((prev) => !prev)}
+                  className="px-2 py-1 rounded border border-white/15 hover:bg-white/5 text-[11px] text-slate-300 inline-flex items-center gap-1"
+                >
+                  {showSubmittedProof ? (
+                    <>
+                      <EyeOff className="w-3 h-3" />
+                      Mask Proof
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="w-3 h-3" />
+                      Show Proof
+                    </>
+                  )}
+                </button>
+              </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Receipt Number</span>
                 <span className="font-mono text-white">{submittedOrder.receiptNumber}</span>
@@ -543,12 +585,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               {submittedOrder.payerUpiId && (
                 <div className="flex justify-between">
                   <span className="text-slate-400">Your UPI ID</span>
-                  <span className="font-mono text-slate-200">{submittedOrder.payerUpiId}</span>
+                  <span className="font-mono text-slate-200">
+                    {showSubmittedProof ? submittedOrder.payerUpiId : maskUpiId(submittedOrder.payerUpiId)}
+                  </span>
                 </div>
               )}
               <div className="flex justify-between">
                 <span className="text-slate-400">Submitted UTR / Ref</span>
-                <span className="font-mono text-slate-200">{submittedOrder.gatewayPaymentId}</span>
+                <span className="font-mono text-slate-200">
+                  {showSubmittedProof ? submittedOrder.gatewayPaymentId : maskUtr(submittedOrder.gatewayPaymentId)}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Payment Mode</span>
@@ -633,19 +679,82 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   )}
 
                   {paymentSettings.accountNumber && (
-                    <div className="space-y-1 pt-1">
-                      <div className="flex justify-between">
-                        <span className="text-slate-400">Bank</span>
-                        <span className="text-white">{paymentSettings.bankName}</span>
-                      </div>
+                    <div className="space-y-1.5 pt-1">
                       <div className="flex justify-between items-center">
+                        <span className="text-slate-400">Bank</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-white">{paymentSettings.bankName}</span>
+                          <button
+                            type="button"
+                            onClick={() => setShowBankDetails((prev) => !prev)}
+                            className="px-2 py-0.5 rounded border border-white/15 hover:bg-white/5 text-[10px] text-slate-300 inline-flex items-center gap-1"
+                          >
+                            {showBankDetails ? (
+                              <>
+                                <EyeOff className="w-3 h-3" />
+                                Mask
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="w-3 h-3" />
+                                View
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex justify-between items-center gap-2">
                         <span className="text-slate-400">Account No.</span>
-                        <span className="font-mono text-white">{paymentSettings.accountNumber}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-white">
+                            {showBankDetails
+                              ? paymentSettings.accountNumber
+                              : maskAccountNumber(paymentSettings.accountNumber)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy('acct', paymentSettings.accountNumber)}
+                            className="px-2 py-0.5 rounded border border-white/15 hover:bg-white/5 text-[10px] text-slate-200 inline-flex items-center gap-1"
+                          >
+                            {copiedField === 'acct' ? (
+                              <>
+                                <Check className="w-2.5 h-2.5 text-emerald-400" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-2.5 h-2.5" />
+                                Copy
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
                       {paymentSettings.ifscCode && (
-                        <div className="flex justify-between">
+                        <div className="flex justify-between items-center gap-2">
                           <span className="text-slate-400">IFSC</span>
-                          <span className="font-mono text-white">{paymentSettings.ifscCode}</span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-white">
+                              {showBankDetails ? paymentSettings.ifscCode : maskIfsc(paymentSettings.ifscCode)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy('ifsc', paymentSettings.ifscCode)}
+                              className="px-2 py-0.5 rounded border border-white/15 hover:bg-white/5 text-[10px] text-slate-200 inline-flex items-center gap-1"
+                            >
+                              {copiedField === 'ifsc' ? (
+                                <>
+                                  <Check className="w-2.5 h-2.5 text-emerald-400" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-2.5 h-2.5" />
+                                  Copy
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>

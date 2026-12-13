@@ -31,6 +31,39 @@ function formatRupees(amount) {
   const safeAmount = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
   return `Rs. ${safeAmount.toLocaleString("en-IN")}`;
 }
+function maskEmailForEmail(value) {
+  const clean = sanitizeEmailHeaderText(value, 120);
+  const atIndex = clean.indexOf("@");
+  if (atIndex <= 0) return clean || "Not provided";
+  const local = clean.slice(0, atIndex);
+  const domain = clean.slice(atIndex + 1);
+  if (!domain) return "***";
+  return `${local.slice(0, Math.min(2, local.length))}***@${domain}`;
+}
+function maskUpiHandle(value) {
+  const clean = sanitizeEmailHeaderText(value, 100);
+  if (!clean) return "Online Checkout";
+  if (clean === "Online Checkout" || clean === "Online Checkout (Razorpay)" || clean === "UPI Transfer") {
+    return clean;
+  }
+  const atIndex = clean.indexOf("@");
+  if (atIndex > 0) {
+    const handle = clean.slice(0, atIndex);
+    const provider = clean.slice(atIndex + 1);
+    return `${handle.slice(0, Math.min(2, handle.length))}***@${provider}`;
+  }
+  if (clean.length <= 4) return "****";
+  return `${clean.slice(0, 2)}***${clean.slice(-1)}`;
+}
+function maskPaymentRef(value) {
+  const clean = sanitizeEmailHeaderText(value, 80);
+  if (!clean || clean === "Under Review" || clean === "Submitted") {
+    return clean || "Submitted";
+  }
+  const normalized = clean.startsWith("UTR_") ? clean.slice(4) : clean;
+  if (normalized.length <= 4) return "****";
+  return `****${normalized.slice(-4)}`;
+}
 function wrapFormalPage(params) {
   const safeLabel = escapeEmailHtml(params.documentLabel);
   const footerLine = params.footerNote ? escapeEmailHtml(params.footerNote) : "alphorix Trading Academy | Official Student Administration | alphorix.trades@gmail.com";
@@ -98,8 +131,8 @@ function buildCoursePurchaseWaitEmail(params) {
   const rawName = sanitizeEmailHeaderText(params.studentName || "Student", 80) || "Student";
   const rawCourse = sanitizeEmailHeaderText(params.courseTitle || "Course", 120) || "Course";
   const rawReceipt = sanitizeEmailHeaderText(params.receiptNumber || "Pending", 40) || "Pending";
-  const rawRef = sanitizeEmailHeaderText(params.paymentRef || "Submitted", 80) || "Submitted";
-  const rawUpi = sanitizeEmailHeaderText(params.payerUpiId || "Online Checkout", 100) || "Online Checkout";
+  const rawRef = maskPaymentRef(params.paymentRef || "Submitted");
+  const rawUpi = maskUpiHandle(params.payerUpiId || "Online Checkout");
   const safeName = escapeEmailHtml(rawName);
   const safeCourse = escapeEmailHtml(rawCourse);
   const safeReceipt = escapeEmailHtml(rawReceipt);
@@ -233,11 +266,11 @@ function buildAdminDecisionEmail(params) {
 }
 function buildAdminPurchaseAlertEmail(params) {
   const rawName = sanitizeEmailHeaderText(params.studentName || "Student", 80) || "Student";
-  const rawEmail = sanitizeEmailHeaderText(params.studentEmail || "Not provided", 120) || "Not provided";
+  const rawEmail = maskEmailForEmail(params.studentEmail || "Not provided");
   const rawCourse = sanitizeEmailHeaderText(params.courseTitle || "Course", 120) || "Course";
   const rawReceipt = sanitizeEmailHeaderText(params.receiptNumber || "", 40);
-  const rawRef = sanitizeEmailHeaderText(params.paymentRef || "", 80);
-  const rawUpi = sanitizeEmailHeaderText(params.payerUpiId || "Online Checkout", 100) || "Online Checkout";
+  const rawRef = maskPaymentRef(params.paymentRef || "");
+  const rawUpi = maskUpiHandle(params.payerUpiId || "Online Checkout");
   const safeStudent = escapeEmailHtml(rawName);
   const safeEmail = escapeEmailHtml(rawEmail);
   const safeCourse = escapeEmailHtml(rawCourse);
@@ -717,7 +750,7 @@ async function sendAcademyEmail(params) {
       if (isSmtpAuthError(sendError)) {
         smtpLastError = "Google SMTP rejected login (535-5.7.8). Ensure GMAIL_USER is alphorix.trades@gmail.com and GMAIL_APP_PASSWORD is its 16-character Google App Password.";
         smtpState = HAS_RESEND ? "ready" : "auth_failed";
-        console.warn(`Gmail SMTP login rejected for ${activeGmailUser} (535-5.7.8).`);
+        console.warn(`Gmail SMTP login rejected for ${maskEmailAddress(activeGmailUser)} (535-5.7.8).`);
         if (!HAS_RESEND) {
           pushEmailLog({
             timestamp: (/* @__PURE__ */ new Date()).toISOString(),
@@ -1800,6 +1833,17 @@ app.post("/api/payments/verify", wrapAsyncRoute(async (req, res) => {
     80
   );
   const payerUpiId = typeof req.body?.payerUpiId === "string" ? sanitizeHeaderValue(req.body.payerUpiId, 100) : "";
+  if (payerUpiId) {
+    if (payerUpiId.includes("@")) {
+      if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(payerUpiId)) {
+        res.status(400).json({ error: "Please enter a valid UPI ID (e.g. yourname@okaxis) or sender name." });
+        return;
+      }
+    } else if (!/^[a-zA-Z0-9 ._-]{2,80}$/.test(payerUpiId)) {
+      res.status(400).json({ error: "Please enter a valid UPI ID or sender name." });
+      return;
+    }
+  }
   const orderId = sanitizeHeaderValue(String(claims.orderId || ""), 128);
   const courseId = sanitizeHeaderValue(String(claims.courseId || ""), 128);
   const courseTitle = sanitizeHeaderValue(String(claims.courseTitle || "Course"), 120);
@@ -1869,6 +1913,7 @@ app.post("/api/payments/verify", wrapAsyncRoute(async (req, res) => {
         emailType: "admin_payment_alert"
       });
     }
+    const proofHash2 = crypto.createHash("sha256").update(rzpPaymentId.toUpperCase()).digest("hex");
     res.json({
       verified: true,
       orderStatus: "pending",
@@ -1881,6 +1926,7 @@ app.post("/api/payments/verify", wrapAsyncRoute(async (req, res) => {
       receiptNumber,
       gatewayOrderId: rzpOrderId,
       gatewayPaymentId: rzpPaymentId,
+      proofHash: proofHash2,
       verificationSignature: expectedSig,
       courseId: claims.courseId,
       courseTitle,
@@ -1894,17 +1940,16 @@ app.post("/api/payments/verify", wrapAsyncRoute(async (req, res) => {
     return;
   }
   const rawTxRef = typeof req.body?.transactionRef === "string" ? req.body.transactionRef : typeof req.body?.instrumentDetail === "string" ? req.body.instrumentDetail : "";
-  const transactionRef = sanitizeHeaderValue(rawTxRef, 70);
-  if (!transactionRef || transactionRef.length < 4 || transactionRef.length > 70) {
-    res.status(400).json({ error: "Please enter a valid UTR / Transaction Reference ID (4\u201370 characters)." });
+  const transactionRef = sanitizeHeaderValue(rawTxRef, 70).replace(/\s+/g, "");
+  if (!transactionRef || !/^[a-zA-Z0-9_-]{6,60}$/.test(transactionRef)) {
+    res.status(400).json({
+      error: "Please enter a valid UTR / Transaction Reference ID (6\u201360 alphanumeric characters, hyphens, or underscores)."
+    });
     return;
   }
-  const gatewayPaymentId = `UTR_${transactionRef.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60)}`;
-  if (gatewayPaymentId.length < 5) {
-    res.status(400).json({ error: "UTR / Transaction Reference ID must contain alphanumeric characters." });
-    return;
-  }
-  const verificationSignature = crypto.createHmac("sha256", HMAC_SECRET).update(`${claims.gatewayOrderId}|${gatewayPaymentId}|${claims.uid}|${totalInr}`).digest("hex");
+  const gatewayPaymentId = `UTR_${transactionRef.slice(0, 60)}`;
+  const proofHash = crypto.createHash("sha256").update(gatewayPaymentId.toUpperCase()).digest("hex");
+  const verificationSignature = crypto.createHmac("sha256", HMAC_SECRET).update(`${claims.gatewayOrderId}|${gatewayPaymentId}|${proofHash}|${claims.uid}|${totalInr}`).digest("hex");
   const alreadySentOrderEmail = orderId ? sentPurchaseOrderIds.has(orderId) : false;
   if (orderId) addBoundedSetItem(sentPurchaseOrderIds, orderId, 5e3);
   const purchaseWaitEmail = buildCoursePurchaseWaitEmail({
@@ -1953,6 +1998,7 @@ app.post("/api/payments/verify", wrapAsyncRoute(async (req, res) => {
     receiptNumber,
     gatewayOrderId: claims.gatewayOrderId,
     gatewayPaymentId,
+    proofHash,
     verificationSignature,
     courseId: claims.courseId,
     courseTitle,

@@ -354,22 +354,46 @@ export async function uploadPaymentQrImage(file: File): Promise<string> {
   return data.url;
 }
 
-export async function fetchMentorshipSettings(): Promise<MentorshipSettings> {
+export async function fetchMentorshipSettings(canReadPrivateLink = false): Promise<MentorshipSettings> {
   const path = 'settings/mentorship';
   try {
     const snap = await getDoc(doc(db, 'settings', 'mentorship'));
-    if (snap.exists()) {
+    const publicData = snap.exists()
+      ? {
+          ...DEFAULT_MENTORSHIP_SETTINGS,
+          ...(snap.data() as MentorshipSettings),
+        }
+      : { ...DEFAULT_MENTORSHIP_SETTINGS };
+
+    if (!canReadPrivateLink) {
       return {
-        ...DEFAULT_MENTORSHIP_SETTINGS,
-        ...(snap.data() as MentorshipSettings),
+        ...publicData,
+        whatsappGroupLink: '',
       };
     }
-    return DEFAULT_MENTORSHIP_SETTINGS;
+
+    try {
+      const privateSnap = await getDoc(doc(db, 'settings', 'mentorshipPrivate'));
+      if (privateSnap.exists()) {
+        const priv = privateSnap.data() as { whatsappGroupLink?: string };
+        return {
+          ...publicData,
+          whatsappGroupLink: (priv.whatsappGroupLink || '').trim(),
+        };
+      }
+    } catch {
+      // Only entitled mentorship students and admin can read mentorshipPrivate
+    }
+
+    return publicData;
   } catch (error) {
     if (error instanceof Error && error.message.includes('permission')) {
       handleFirestoreError(error, OperationType.GET, path);
     }
-    return DEFAULT_MENTORSHIP_SETTINGS;
+    return {
+      ...DEFAULT_MENTORSHIP_SETTINGS,
+      whatsappGroupLink: '',
+    };
   }
 }
 
@@ -378,16 +402,24 @@ export async function adminSaveMentorshipSettings(
 ): Promise<void> {
   const path = 'settings/mentorship';
   try {
-    await setDoc(doc(db, 'settings', 'mentorship'), {
+    const cleanLink = (settings.whatsappGroupLink || '').trim().slice(0, 300);
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'settings', 'mentorship'), {
       id: 'mentorship',
       batchNumber: Math.max(1, Math.round(Number(settings.batchNumber) || 1)),
       batchSlotSize: Math.max(1, Math.round(Number(settings.batchSlotSize) || 10)),
       totalCapacity: Math.max(0, Math.round(Number(settings.totalCapacity) || 0)),
       filledSlots: Math.max(0, Math.round(Number(settings.filledSlots) || 0)),
       manuallyClosed: Boolean(settings.manuallyClosed),
-      whatsappGroupLink: (settings.whatsappGroupLink || '').trim().slice(0, 300),
+      whatsappGroupLink: '',
       updatedAt: serverTimestamp(),
     });
+    batch.set(doc(db, 'settings', 'mentorshipPrivate'), {
+      id: 'mentorshipPrivate',
+      whatsappGroupLink: cleanLink,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -415,7 +447,7 @@ export async function syncMentorshipFilledSlotsFromEnrollments(): Promise<number
       totalCapacity: Math.max(10, current.totalCapacity ?? 10),
       filledSlots: activeCount,
       manuallyClosed: Boolean(current.manuallyClosed),
-      whatsappGroupLink: (current.whatsappGroupLink || '').slice(0, 300),
+      whatsappGroupLink: '',
       updatedAt: serverTimestamp(),
     });
     return activeCount;
@@ -470,10 +502,19 @@ export async function commitVerifiedOrderAndEnrollment(params: {
   gatewayOrderId: string;
   gatewayPaymentId: string;
   payerUpiId?: string;
+  proofHash?: string;
   verificationSignature: string;
 }): Promise<{ order: OrderRecord; enrollment: Enrollment }> {
   const enrollmentId = `${params.userId}_${params.courseId}`;
   const path = `orders/${params.orderId}`;
+  const cleanProofHash =
+    typeof params.proofHash === 'string' && /^[a-f0-9]{64}$/.test(params.proofHash)
+      ? params.proofHash
+      : '';
+
+  if (!cleanProofHash) {
+    throw new Error('Payment proof verification hash is missing. Please retry checkout.');
+  }
 
   try {
     const batch = writeBatch(db);
@@ -494,6 +535,7 @@ export async function commitVerifiedOrderAndEnrollment(params: {
       gatewayOrderId: params.gatewayOrderId.slice(0, 80),
       gatewayPaymentId: params.gatewayPaymentId.slice(0, 80),
       payerUpiId: (params.payerUpiId || '').trim().slice(0, 100),
+      proofHash: cleanProofHash,
       verificationSignature: params.verificationSignature.slice(0, 128),
       status: 'pending',
       receiptNumber: params.receiptNumber.slice(0, 40),
@@ -517,6 +559,12 @@ export async function commitVerifiedOrderAndEnrollment(params: {
     };
 
     batch.set(doc(db, 'orders', params.orderId), orderDoc);
+    batch.set(doc(db, 'paymentProofClaims', cleanProofHash), {
+      claimId: cleanProofHash,
+      orderId: params.orderId,
+      userId: params.userId,
+      createdAt: serverTimestamp(),
+    });
     batch.set(doc(db, 'enrollments', enrollmentId), enrollmentDoc);
 
     if (params.courseId === 'mentorship') {
@@ -551,6 +599,12 @@ export async function commitVerifiedOrderAndEnrollment(params: {
 
     return { order: orderDoc, enrollment: enrollmentDoc };
   } catch (error) {
+    const errMsg = error instanceof Error ? error.message.toLowerCase() : '';
+    if (errMsg.includes('permission-denied') || errMsg.includes('already-exists') || errMsg.includes('missing or insufficient permissions')) {
+      throw new Error(
+        'This UTR / Transaction Reference ID has already been submitted or cannot be verified right now. Please enter a unique UTR from your payment app.'
+      );
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -1065,6 +1119,9 @@ export async function adminPermanentDeleteOrder(order: OrderRecord): Promise<voi
 
     const batch = writeBatch(db);
     batch.delete(doc(db, 'orders', order.orderId));
+    if (order.proofHash && /^[a-f0-9]{64}$/.test(order.proofHash)) {
+      batch.delete(doc(db, 'paymentProofClaims', order.proofHash));
+    }
     if (enrSnap.exists() && (enrSnap.data() as Enrollment).orderId === order.orderId) {
       batch.delete(enrRef);
     }
@@ -1086,13 +1143,24 @@ export async function adminLaunchResetWebsite(): Promise<{
   deletedLeads: number;
 }> {
   try {
-    const [usersSnap, ordersSnap, enrSnap, certSnap, leadsSnap, mentorSnap] = await Promise.all([
+    const [
+      usersSnap,
+      ordersSnap,
+      claimsSnap,
+      enrSnap,
+      certSnap,
+      leadsSnap,
+      mentorSnap,
+      mentorPrivateSnap,
+    ] = await Promise.all([
       getDocs(query(collection(db, 'users'), limit(500))),
       getDocs(query(collection(db, 'orders'), limit(500))),
+      getDocs(query(collection(db, 'paymentProofClaims'), limit(500))),
       getDocs(query(collection(db, 'enrollments'), limit(500))),
       getDocs(query(collection(db, 'certificates'), limit(500))),
       getDocs(query(collection(db, 'leads'), limit(500))),
       getDoc(doc(db, 'settings', 'mentorship')),
+      getDoc(doc(db, 'settings', 'mentorshipPrivate')),
     ]);
 
     const targets: Array<{ col: string; id: string }> = [];
@@ -1106,6 +1174,7 @@ export async function adminLaunchResetWebsite(): Promise<{
       }
     }
     for (const d of ordersSnap.docs) targets.push({ col: 'orders', id: d.id });
+    for (const d of claimsSnap.docs) targets.push({ col: 'paymentProofClaims', id: d.id });
     for (const d of enrSnap.docs) targets.push({ col: 'enrollments', id: d.id });
     for (const d of certSnap.docs) targets.push({ col: 'certificates', id: d.id });
     for (const d of leadsSnap.docs) targets.push({ col: 'leads', id: d.id });
@@ -1122,6 +1191,9 @@ export async function adminLaunchResetWebsite(): Promise<{
     const existingMentor = mentorSnap.exists()
       ? (mentorSnap.data() as MentorshipSettings)
       : DEFAULT_MENTORSHIP_SETTINGS;
+    const existingPrivateLink = mentorPrivateSnap.exists()
+      ? ((mentorPrivateSnap.data() as { whatsappGroupLink?: string }).whatsappGroupLink || '')
+      : '';
 
     await adminSaveMentorshipSettings({
       batchNumber: 1,
@@ -1129,7 +1201,7 @@ export async function adminLaunchResetWebsite(): Promise<{
       totalCapacity: 10,
       filledSlots: 0,
       manuallyClosed: false,
-      whatsappGroupLink: existingMentor.whatsappGroupLink || '',
+      whatsappGroupLink: existingPrivateLink || existingMentor.whatsappGroupLink || '',
     });
 
     return {

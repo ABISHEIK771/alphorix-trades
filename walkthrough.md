@@ -1,11 +1,15 @@
 # Security Summary
 
-**Reviewed Files**: 22
-**Issues Resolved**: 11
+**Reviewed Files**: 26
+**Issues Resolved**: 15
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
 |---|---|---|---|---|---|---|
+| Unauthenticated Bank & Invite Link Access | `firestore.rules`, `src/services/academyService.ts`, `src/App.tsx`, `src/components/CheckoutModal.tsx` | 585 | `/settings/payment` (bank account number, IFSC, UPI ID, QR URL) and `/settings/mentorship` (`whatsappGroupLink`) allowed unauthenticated public reads. | High | Fixed | Restricted `/settings/payment` `get` to `isVerifiedUser()` (`CheckoutModal` fetches only when signed in) and moved WhatsApp invite links into `/settings/mentorshipPrivate` readable only by `isAdmin() || isEnrolled('mentorship')`. |
+| Duplicate UTR Replay & Weak Proof Format | `firestore.rules`, `server.ts`, `src/services/academyService.ts`, `firebase-blueprint.json` | 496 | Orders accepted short 4-character refs and had no database uniqueness index preventing two users or accounts from submitting the same UTR/payment ID. | High | Fixed | Enforced strict 6–60 char UTR & UPI VPA validation in `/api/payments/verify`, generated SHA-256 `proofHash` bound into HMAC signature, and created immutable `/paymentProofClaims/{proofHash}` claims atomically inside `orders` creation. |
+| Verified Token Email Binding | `firestore.rules` | 476 | Client writes to `users`, `orders`, `enrollments`, and `supportMessages` did not verify that the stored email matched the caller's verified Auth token email. | Medium | Fixed | Enforced `incoming().email.lower() == request.auth.token.email.lower()` (or `userEmail`) on `users`, `orders`, `enrollments`, and `supportMessages` creation rules. |
+| PII, UTR & Bank Detail Exposure in Emails, UI & Exports | `emailTemplates.ts`, `server.ts`, `src/utils/formatters.ts`, `src/components/CheckoutModal.tsx`, `src/components/StudentDashboard.tsx`, `src/components/AdminDashboard.tsx` | 32 | Student emails, phones, addresses, UPI IDs, UTR references, and admin bank account numbers were rendered in cleartext across screens, emails, downloadable receipts/SVG bills, and SMTP warning logs. | Medium | Fixed | Added masking helpers (`maskEmail`, `maskPhone`, `maskAddress`, `maskUpiId`, `maskUtr`, `maskAccountNumber`, `maskIfsc`), masked emails/UTRs/UPIs in transactional emails and downloadable receipts/bills, masked Gmail username in SMTP warnings, masked bank fields by default, and added a Privacy Shield + per-row Show/Hide toggles across Admin views. |
 | Host Header Handling | `server.ts` | 384 | `resolveAppOrigin()` trusted raw `X-Forwarded-Host` and `Host` headers when generating links in transactional emails. | Medium | Fixed | Added `isAllowedHostHeader()` allowlisting the production domain, preview subdomains, and local development hosts with canonical fallback. |
 | Cross-Origin API Protection | `server.ts` | 1025 | `/api/*` allowed cross-origin browser `Origin` headers without validating trusted origins on requests. | Medium | Fixed | Added `isAllowedOriginHeader()` middleware rejecting untrusted cross-origin `Origin` headers with HTTP `403`, and set `no-store` caching on all `/api/*` responses. |
 | API Abuse & Email Rate Limits | `server.ts` | 1002 | Coupon checks, order initialization, welcome emails, and admin endpoints lacked per-user/IP rate limits and cooldown caps. | Medium | Fixed | Added bounded sliding-window rate limiters (`apiGlobalLimiter`, `couponLimiter`, `orderCreateLimiter`, `orderVerifyLimiter`, `welcomeEmailLimiter`, `adminApiLimiter`) plus a 60s cooldown and 2-email cap per user on welcome emails. |
@@ -24,7 +28,8 @@
 | Credential & Secret Isolation | `.env.example`, `server.ts`, `src/firebase.ts` | Email passwords, Razorpay secret keys, and optional `PAYMENT_HMAC_SECRET` live only in server `process.env`; browser code uses only public Firebase web keys and server-verified JWTs. |
 | Authentication & Admin Access | `server.ts`, `firestore.rules` | Protected `/api/*` endpoints verify Firebase ID tokens cryptographically (`verifyBearerUser` RS256 with issuer/audience/expiry checks) and enforce server-verified `email_verified` + canonical admin email checks. |
 | Server-Side Price Integrity | `server.ts` | Course prices and coupon discounts are recalculated on the server from Firestore/baseline pricing and cryptographically signed into tamper-proof order tokens (`HMAC-SHA256`) before payment confirmation. |
-| Payment Proof & Signature Verification | `server.ts` | Razorpay payments verify HMAC signatures via `crypto.timingSafeEqual`; manual UPI submissions enforce verified signed order tokens and anti-replay checks before activating enrollment. |
+| Payment Proof & Anti-Replay Verification | `server.ts`, `firestore.rules` | Razorpay payments verify HMAC signatures via `crypto.timingSafeEqual`; manual UPI submissions enforce 6–60 char UTR + VPA syntax checks, signed order tokens, and unique SHA-256 `paymentProofClaims` entries preventing UTR reuse. |
+| Student PII, Bank & Private Link Access | `firestore.rules`, `src/services/academyService.ts`, `src/components/AdminDashboard.tsx`, `src/components/CheckoutModal.tsx`, `src/components/StudentDashboard.tsx`, `emailTemplates.ts` | Student documents and orders are strictly owner/admin-scoped with email-claim matching; receiving bank settings require verified sign-in; mentorship WhatsApp group links live in `mentorshipPrivate` for enrolled mentorship students only; UI/email/receipt surfaces mask PII, UTRs, UPI IDs, and bank account/IFSC details by default. |
 | Database Access Control | `firestore.rules` | Default deny-all rule (`allow read, write: if false`), strict schema validation, owner/admin-scoped PII access, and server-timestamp enforcement across all collections. |
 
 ---
@@ -172,3 +177,76 @@ Sliding-window rate limiters cap requests per user/IP (`couponLimiter`: 15/min, 
 
 #### Conclusion
 **Fix Verified** - Direct client Firestore writes cannot falsify order totals or repeatedly consume mentorship capacity.
+
+---
+
+### 7. Unauthenticated Access to Bank Details & Private Mentorship Invite Link
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Sensitive Configuration Exposure |
+| Impact | High |
+| Affected File | `firestore.rules:585`, `src/services/academyService.ts:357` |
+| Test Scenario | Unauthenticated read of `/settings/payment` (`bankName`, `accountNumber`, `ifscCode`, `upiId`) or `/settings/mentorship` (`whatsappGroupLink`) |
+
+#### How It Was Fixed
+`/settings/payment` `get` now requires `isVerifiedUser()`, and `CheckoutModal` only fetches payment settings after Firebase sign-in. The mentorship WhatsApp invite link was separated into `/settings/mentorshipPrivate`, readable only by `isAdmin()` or students with an active/completed mentorship enrollment (`isEnrolled('mentorship')`).
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Unauthenticated visitor opens site or queries `/settings/payment` / `/settings/mentorshipPrivate` | Enters `match /settings/{settingId}` at `firestore.rules:585` |
+| 2 | Evaluates `settingId == 'payment' && isVerifiedUser()` and `settingId == 'mentorshipPrivate' && (isAdmin() \|\| isEnrolled('mentorship'))` | Both evaluate `false` (`request.auth == null`) |
+| 3 | Firestore blocks read and client omits private invite URL | **Handled Safely (`PERMISSION_DENIED`)** |
+
+#### Conclusion
+**Fix Verified** - Unauthenticated visitors can no longer read receiving bank account details or private mentorship invite links.
+
+---
+
+### 8. Duplicate UTR / Payment Reference Replay Prevention
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Payment Proof Replay |
+| Impact | High |
+| Affected File | `server.ts:1969`, `firestore.rules:496`, `src/services/academyService.ts:520` |
+| Test Scenario | Submitting an already-claimed UTR reference ID (or malformed 3-character string) across accounts or multiple courses |
+
+#### How It Was Fixed
+`/api/payments/verify` enforces strict 6–60 character UTR format and UPI handle checks, computes a SHA-256 `proofHash`, binds it into the HMAC signature, and `commitVerifiedOrderAndEnrollment()` atomically writes `/paymentProofClaims/{proofHash}` (`allow update: if false;`) alongside the `/orders/{orderId}` write.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Second order submits the same UTR reference to `/api/payments/verify` | Produces identical SHA-256 `proofHash` at `server.ts:1970` |
+| 2 | `commitVerifiedOrderAndEnrollment()` commits `batch.set(doc(db, 'paymentProofClaims', cleanProofHash), ...)` | Enters `match /paymentProofClaims/{claimId}` at `firestore.rules:496` |
+| 3 | Document already exists (`allow update: if false;` prevents overwrite) | **Handled Safely (`PERMISSION_DENIED` — batch rolled back)** |
+
+#### Conclusion
+**Fix Verified** - Previously used UTR or gateway payment IDs cannot be replayed across multiple orders until an admin permanently deletes a rejected order.
+
+---
+
+### 9. Student PII, UTR & Bank Account Masking Across Emails, Exports & Admin Console
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | On-Screen & Outbound Sensitive Data Minimization |
+| Impact | Medium |
+| Affected File | `emailTemplates.ts:32`, `src/utils/formatters.ts:59`, `src/components/AdminDashboard.tsx:191`, `src/components/CheckoutModal.tsx:530`, `src/components/StudentDashboard.tsx:271` |
+| Test Scenario | Triggering confirmation/admin alert emails, exporting text receipts or SVG mentorship bills, or opening Admin Students / Payments / Leads screens |
+
+#### How It Was Fixed
+Added centralized masking utilities (`maskEmail`, `maskPhone`, `maskAddress`, `maskUpiId`, `maskUtr`, `maskAccountNumber`, `maskIfsc`). Emails, UPI handles, and UTR references are masked inside confirmation/admin emails and downloaded receipts/SVG bills; receiving bank account/IFSC fields stay masked unless unlocked; and Admin Console enables Privacy Shield masking by default with per-row verification toggles.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Admin opens Students, Payments, or Leads tab, or system sends `buildCoursePurchaseWaitEmail()` | Default `privacyMasked = true` in `AdminDashboard` / `maskPaymentRef()` in `emailTemplates.ts` |
+| 2 | Renders `maskEmail()`, `maskPhone()`, `maskAddress()`, `maskUpiId()`, `maskUtr()`, `maskAccountNumber()` | Full raw UTR/UPI/account numbers stay hidden (`****1234`, `ab***@gmail.com`) |
+| 3 | Admin clicks `Verify Proof` or `Show` only for the specific row under review | **Handled Safely (Minimized exposure by default)** |
+
+#### Conclusion
+**Fix Verified** - Student contact details, UPI handles, UTRs, and receiving bank credentials are protected against shoulder-surfing and plaintext inbox/file leaks.
+

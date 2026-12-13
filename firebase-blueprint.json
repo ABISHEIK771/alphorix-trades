@@ -153,8 +153,9 @@
         "paymentMethod": { "type": "string", "enum": ["UPI", "Card", "NetBanking", "Wallet"] },
         "paymentGateway": { "type": "string", "enum": ["razorpay", "sandbox_hmac", "manual_upi"] },
         "gatewayOrderId": { "type": "string", "minLength": 4, "maxLength": 80 },
-        "gatewayPaymentId": { "type": "string", "minLength": 4, "maxLength": 80 },
+        "gatewayPaymentId": { "type": "string", "minLength": 6, "maxLength": 80 },
         "payerUpiId": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "proofHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
         "verificationSignature": { "type": "string", "minLength": 16, "maxLength": 128 },
         "status": { "type": "string", "enum": ["pending", "paid", "refunded", "rejected"] },
         "receiptNumber": { "type": "string", "minLength": 4, "maxLength": 40 },
@@ -380,6 +381,18 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PaymentProofClaim": {
+      "title": "PaymentProofClaim",
+      "description": "SHA-256 anti-replay index preventing reuse of the same UTR or gateway payment reference across orders.",
+      "type": "object",
+      "properties": {
+        "claimId": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "orderId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["claimId", "orderId", "userId", "createdAt"]
     }
   },
   "firestore": {
@@ -438,6 +451,10 @@
     "/tradingJournal/{entryId}": {
       "schema": { "$ref": "#/entities/TradingJournalEntry" },
       "description": "Private student trading journal calendar records, strictly accessible to the owning student or admin."
+    },
+    "/paymentProofClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/PaymentProofClaim" },
+      "description": "Write-once SHA-256 UTR claim index blocking duplicate payment proof submission."
     }
   }
 }

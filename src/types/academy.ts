@@ -86,6 +86,7 @@ export interface OrderRecord {
   gatewayOrderId: string;
   gatewayPaymentId: string;
   payerUpiId?: string;
+  proofHash?: string;
   verificationSignature: string;
   status: 'pending' | 'paid' | 'refunded' | 'rejected';
   receiptNumber: string;

@@ -29,6 +29,42 @@ function formatRupees(amount: number): string {
   return `Rs. ${safeAmount.toLocaleString('en-IN')}`;
 }
 
+function maskEmailForEmail(value: string): string {
+  const clean = sanitizeEmailHeaderText(value, 120);
+  const atIndex = clean.indexOf('@');
+  if (atIndex <= 0) return clean || 'Not provided';
+  const local = clean.slice(0, atIndex);
+  const domain = clean.slice(atIndex + 1);
+  if (!domain) return '***';
+  return `${local.slice(0, Math.min(2, local.length))}***@${domain}`;
+}
+
+function maskUpiHandle(value: string): string {
+  const clean = sanitizeEmailHeaderText(value, 100);
+  if (!clean) return 'Online Checkout';
+  if (clean === 'Online Checkout' || clean === 'Online Checkout (Razorpay)' || clean === 'UPI Transfer') {
+    return clean;
+  }
+  const atIndex = clean.indexOf('@');
+  if (atIndex > 0) {
+    const handle = clean.slice(0, atIndex);
+    const provider = clean.slice(atIndex + 1);
+    return `${handle.slice(0, Math.min(2, handle.length))}***@${provider}`;
+  }
+  if (clean.length <= 4) return '****';
+  return `${clean.slice(0, 2)}***${clean.slice(-1)}`;
+}
+
+function maskPaymentRef(value: string): string {
+  const clean = sanitizeEmailHeaderText(value, 80);
+  if (!clean || clean === 'Under Review' || clean === 'Submitted') {
+    return clean || 'Submitted';
+  }
+  const normalized = clean.startsWith('UTR_') ? clean.slice(4) : clean;
+  if (normalized.length <= 4) return '****';
+  return `****${normalized.slice(-4)}`;
+}
+
 export interface RenderedEmailContent {
   subject: string;
   text: string;
@@ -126,8 +162,8 @@ export function buildCoursePurchaseWaitEmail(params: {
   const rawName = sanitizeEmailHeaderText(params.studentName || 'Student', 80) || 'Student';
   const rawCourse = sanitizeEmailHeaderText(params.courseTitle || 'Course', 120) || 'Course';
   const rawReceipt = sanitizeEmailHeaderText(params.receiptNumber || 'Pending', 40) || 'Pending';
-  const rawRef = sanitizeEmailHeaderText(params.paymentRef || 'Submitted', 80) || 'Submitted';
-  const rawUpi = sanitizeEmailHeaderText(params.payerUpiId || 'Online Checkout', 100) || 'Online Checkout';
+  const rawRef = maskPaymentRef(params.paymentRef || 'Submitted');
+  const rawUpi = maskUpiHandle(params.payerUpiId || 'Online Checkout');
   const safeName = escapeEmailHtml(rawName);
   const safeCourse = escapeEmailHtml(rawCourse);
   const safeReceipt = escapeEmailHtml(rawReceipt);
@@ -292,11 +328,11 @@ export function buildAdminPurchaseAlertEmail(params: {
   payerUpiId?: string;
 }): RenderedEmailContent {
   const rawName = sanitizeEmailHeaderText(params.studentName || 'Student', 80) || 'Student';
-  const rawEmail = sanitizeEmailHeaderText(params.studentEmail || 'Not provided', 120) || 'Not provided';
+  const rawEmail = maskEmailForEmail(params.studentEmail || 'Not provided');
   const rawCourse = sanitizeEmailHeaderText(params.courseTitle || 'Course', 120) || 'Course';
   const rawReceipt = sanitizeEmailHeaderText(params.receiptNumber || '', 40);
-  const rawRef = sanitizeEmailHeaderText(params.paymentRef || '', 80);
-  const rawUpi = sanitizeEmailHeaderText(params.payerUpiId || 'Online Checkout', 100) || 'Online Checkout';
+  const rawRef = maskPaymentRef(params.paymentRef || '');
+  const rawUpi = maskUpiHandle(params.payerUpiId || 'Online Checkout');
 
   const safeStudent = escapeEmailHtml(rawName);
   const safeEmail = escapeEmailHtml(rawEmail);

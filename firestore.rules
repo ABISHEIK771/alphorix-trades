@@ -169,7 +169,7 @@ service cloud.firestore {
           'orderId', 'userId', 'userEmail', 'userName', 'courseId', 'courseTitle',
           'subtotalInr', 'discountInr', 'gstInr', 'totalInr', 'couponCode',
           'paymentMethod', 'paymentGateway', 'gatewayOrderId', 'gatewayPaymentId',
-          'payerUpiId', 'verificationSignature', 'status', 'receiptNumber', 'createdAt'
+          'payerUpiId', 'proofHash', 'verificationSignature', 'status', 'receiptNumber', 'createdAt'
         ])
         && isValidId(data.orderId)
         && isValidId(data.userId)
@@ -186,12 +186,31 @@ service cloud.firestore {
         && data.paymentMethod in ['UPI', 'Card', 'NetBanking', 'Wallet']
         && data.paymentGateway in ['razorpay', 'sandbox_hmac', 'manual_upi']
         && data.gatewayOrderId is string && data.gatewayOrderId.size() >= 4 && data.gatewayOrderId.size() <= 80
-        && data.gatewayPaymentId is string && data.gatewayPaymentId.size() >= 4 && data.gatewayPaymentId.size() <= 80
+        && data.gatewayPaymentId is string && data.gatewayPaymentId.size() >= 6 && data.gatewayPaymentId.size() <= 80
         && (!('payerUpiId' in data) || (data.payerUpiId is string && data.payerUpiId.size() <= 100))
+        && (!('proofHash' in data) || (data.proofHash is string && data.proofHash.size() == 64 && data.proofHash.matches('^[a-f0-9]{64}$')))
         && data.verificationSignature is string && data.verificationSignature.size() >= 16 && data.verificationSignature.size() <= 128
         && data.status in ['pending', 'paid', 'refunded', 'rejected']
         && data.receiptNumber is string && data.receiptNumber.size() >= 4 && data.receiptNumber.size() <= 40
         && data.createdAt is timestamp;
+    }
+
+    function isValidPaymentProofClaim(data) {
+      return data.keys().hasAll(['claimId', 'orderId', 'userId', 'createdAt'])
+        && data.keys().hasOnly(['claimId', 'orderId', 'userId', 'createdAt'])
+        && data.claimId is string && data.claimId.size() == 64 && data.claimId.matches('^[a-f0-9]{64}$')
+        && isValidId(data.orderId)
+        && isValidId(data.userId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMentorshipPrivateSettings(data) {
+      return data.keys().hasAll(['id', 'whatsappGroupLink', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'whatsappGroupLink', 'updatedAt'])
+        && data.id == 'mentorshipPrivate'
+        && data.whatsappGroupLink is string && data.whatsappGroupLink.size() <= 300
+        && (data.whatsappGroupLink == '' || data.whatsappGroupLink.matches('^https://.*'))
+        && data.updatedAt is timestamp;
     }
 
     function isValidEnrollment(data) {
@@ -370,6 +389,7 @@ service cloud.firestore {
       allow create: if isVerifiedUser() && isValidId(userId) && isOwner(userId)
         && isValidUser(incoming())
         && incoming().uid == userId
+        && (!(request.auth.token.email is string) || incoming().email.lower() == request.auth.token.email.lower())
         && incoming().role == 'student'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -453,8 +473,13 @@ service cloud.firestore {
         && isValidOrder(incoming())
         && incoming().orderId == orderId
         && incoming().userId == request.auth.uid
+        && (!(request.auth.token.email is string) || incoming().userEmail.lower() == request.auth.token.email.lower())
         && (incoming().status == 'pending' || isAdmin())
         && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          ('proofHash' in incoming() && existsAfter(/databases/$(database)/documents/paymentProofClaims/$(incoming().proofHash)))
+        )
         && (
           exists(/databases/$(database)/documents/courses/$(incoming().courseId)) ||
           isBaselineCourseId(incoming().courseId)
@@ -466,6 +491,21 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
       allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    match /paymentProofClaims/{claimId} {
+      allow get, list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && claimId is string && claimId.size() == 64 && claimId.matches('^[a-f0-9]{64}$')
+        && isValidPaymentProofClaim(incoming())
+        && incoming().claimId == claimId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.proofHash == claimId;
+      allow update: if false;
+      allow delete: if isAdmin();
     }
 
     match /enrollments/{enrollmentId} {
@@ -484,6 +524,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             incoming().userId == request.auth.uid
+            && (!(request.auth.token.email is string) || incoming().userEmail.lower() == request.auth.token.email.lower())
             && enrollmentId == (request.auth.uid + '_' + incoming().courseId)
             && incoming().progressPercent == 0
             && incoming().completedLessonIds.size() == 0
@@ -542,13 +583,18 @@ service cloud.firestore {
     }
 
     match /settings/{settingId} {
-      allow get: if isValidId(settingId) && settingId in ['payment', 'mentorship'];
+      allow get: if isValidId(settingId) && (
+        settingId == 'mentorship' ||
+        (settingId == 'payment' && isVerifiedUser()) ||
+        (settingId == 'mentorshipPrivate' && (isAdmin() || isEnrolled('mentorship')))
+      );
       allow list: if isAdmin();
       allow create: if isValidId(settingId) && incoming().updatedAt == request.time && (
         (
           isAdmin() && (
             (settingId == 'payment' && isValidPaymentSettings(incoming()) && incoming().id == 'payment') ||
-            (settingId == 'mentorship' && isValidMentorshipSettings(incoming()) && incoming().id == 'mentorship')
+            (settingId == 'mentorship' && isValidMentorshipSettings(incoming()) && incoming().id == 'mentorship') ||
+            (settingId == 'mentorshipPrivate' && isValidMentorshipPrivateSettings(incoming()))
           )
         ) ||
         (
@@ -568,7 +614,8 @@ service cloud.firestore {
         (
           isAdmin() && (
             (settingId == 'payment' && isValidPaymentSettings(incoming()) && incoming().id == 'payment') ||
-            (settingId == 'mentorship' && isValidMentorshipSettings(incoming()) && incoming().id == 'mentorship')
+            (settingId == 'mentorship' && isValidMentorshipSettings(incoming()) && incoming().id == 'mentorship') ||
+            (settingId == 'mentorshipPrivate' && isValidMentorshipPrivateSettings(incoming()))
           )
         ) ||
         (
@@ -631,6 +678,7 @@ service cloud.firestore {
         && isValidSupportMessage(incoming())
         && incoming().id == messageId
         && incoming().userId == request.auth.uid
+        && (!(request.auth.token.email is string) || incoming().userEmail.lower() == request.auth.token.email.lower())
         && incoming().status == 'new'
         && incoming().adminReply == ''
         && !('repliedAt' in incoming())

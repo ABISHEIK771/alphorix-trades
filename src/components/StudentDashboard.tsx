@@ -8,6 +8,8 @@ import {
   Clock,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   LogOut,
   Mail,
@@ -43,7 +45,13 @@ import type {
   TradingJournalEntry,
   UserProfile,
 } from '../types/academy';
-import { downloadTextFile, formatDateIndia, formatInr } from '../utils/formatters';
+import {
+  downloadTextFile,
+  formatDateIndia,
+  formatInr,
+  maskEmail,
+  maskUtr,
+} from '../utils/formatters';
 import { getSafeHttpsUrl, getSafeMediaSource } from '../utils/mediaSource';
 import { CourseArtwork } from './CourseArtwork';
 import { StudentMessagesPanel } from './StudentMessagesPanel';
@@ -96,6 +104,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const [loadingLessons, setLoadingLessons] = React.useState(false);
   const [lessonBusy, setLessonBusy] = React.useState(false);
   const [lessonError, setLessonError] = React.useState('');
+  const [revealedPendingUtr, setRevealedPendingUtr] = React.useState(false);
 
   // Profile form
   const [displayName, setDisplayName] = React.useState(profile?.displayName || user.displayName || '');
@@ -271,7 +280,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         .replace(/'/g, '&apos;');
     const cleanBillId = escapeXml(bill.billId);
     const cleanName = escapeXml(bill.studentName);
-    const cleanEmail = escapeXml(bill.studentEmail);
+    const cleanEmail = escapeXml(maskEmail(bill.studentEmail));
     const cleanCourse = escapeXml(bill.courseTitle);
     const cleanDate = escapeXml(formatDateIndia(bill.issuedAt));
     const cleanReceipt = escapeXml(bill.receiptNumber);
@@ -307,8 +316,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       '--------------------------------------------------',
       `Receipt Number   : ${order.receiptNumber}`,
       `Order ID         : ${order.orderId}`,
-      `Transaction Ref  : ${order.gatewayPaymentId}`,
-      `Student          : ${order.userName} (${order.userEmail})`,
+      `Transaction Ref  : ${maskUtr(order.gatewayPaymentId)}`,
+      `Student          : ${order.userName} (${maskEmail(order.userEmail)})`,
       `Stage            : ${order.courseTitle}`,
       `Payment Method   : ${order.paymentMethod}`,
       `Stage Fee        : Rs. ${order.subtotalInr.toLocaleString('en-IN')}`,
@@ -538,9 +547,30 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                             <div className="font-mono text-white mt-0.5">{matchingOrder.receiptNumber}</div>
                           </div>
                           <div>
-                            <div className="text-slate-400">Submitted UTR / Ref</div>
+                            <div className="flex items-center justify-between gap-2 text-slate-400">
+                              <span>Submitted UTR / Ref</span>
+                              <button
+                                type="button"
+                                onClick={() => setRevealedPendingUtr((prev) => !prev)}
+                                className="inline-flex items-center gap-1 text-[11px] text-slate-300 hover:text-white"
+                              >
+                                {revealedPendingUtr ? (
+                                  <>
+                                    <EyeOff className="w-3 h-3" />
+                                    Hide
+                                  </>
+                                ) : (
+                                  <>
+                                    <Eye className="w-3 h-3" />
+                                    Show
+                                  </>
+                                )}
+                              </button>
+                            </div>
                             <div className="font-mono text-slate-200 mt-0.5">
-                              {matchingOrder.gatewayPaymentId}
+                              {revealedPendingUtr
+                                ? matchingOrder.gatewayPaymentId
+                                : maskUtr(matchingOrder.gatewayPaymentId)}
                             </div>
                           </div>
                           <div>
@@ -864,7 +894,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                           {ord.courseTitle} — Official Bill
                         </h3>
                         <p className="text-xs text-slate-400">
-                          Billed to {ord.userName} ({ord.userEmail}) · {formatDateIndia(ord.createdAt)}
+                          Billed to {ord.userName} ({maskEmail(ord.userEmail)}) · {formatDateIndia(ord.createdAt)}
                         </p>
                         <div className="font-mono text-lg font-semibold text-white pt-1 tabular-nums">
                           {formatInr(ord.totalInr)}

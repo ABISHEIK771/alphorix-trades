@@ -8,6 +8,8 @@ import {
   CreditCard,
   Database,
   Edit3,
+  Eye,
+  EyeOff,
   Laptop,
   MessageSquare,
   Plus,
@@ -82,7 +84,16 @@ import type {
   SupportMessage,
   UserProfile,
 } from '../types/academy';
-import { formatDateIndia, formatInr, sanitizeId } from '../utils/formatters';
+import {
+  formatDateIndia,
+  formatInr,
+  maskAddress,
+  maskEmail,
+  maskPhone,
+  maskUpiId,
+  maskUtr,
+  sanitizeId,
+} from '../utils/formatters';
 import { getSafeHttpsUrl, getSafeImageUrl } from '../utils/mediaSource';
 
 type AdminTab = 'analytics' | 'courses' | 'lessons' | 'students' | 'payments' | 'leads';
@@ -189,6 +200,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [couponDesc, setCouponDesc] = React.useState('');
   const [couponBusyCode, setCouponBusyCode] = React.useState<string | null>(null);
   const [couponStatusMsg, setCouponStatusMsg] = React.useState('');
+
+  // Privacy Shield (Masks sensitive student PII, UTRs, UPI IDs & bank credentials by default)
+  const [privacyMasked, setPrivacyMasked] = React.useState(true);
+  const [revealedItemIds, setRevealedItemIds] = React.useState<Record<string, boolean>>({});
+  const [bankFieldsUnlocked, setBankFieldsUnlocked] = React.useState(false);
+
+  const isRowRevealed = (rowKey: string): boolean =>
+    !privacyMasked || Boolean(revealedItemIds[rowKey]);
+
+  const toggleRowReveal = (rowKey: string) => {
+    setRevealedItemIds((prev) => ({
+      ...prev,
+      [rowKey]: !prev[rowKey],
+    }));
+  };
 
   const syncAdminDeviceAccess = React.useCallback(async () => {
     try {
@@ -669,19 +695,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleSavePaymentSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavingPaymentSettings(true);
     setPaymentSettingsMsg('');
+    const cleanPayee = paymentSettings.payeeName.trim();
+    const cleanUpi = paymentSettings.upiId.trim();
+    const cleanAccount = paymentSettings.accountNumber.trim().replace(/\s+/g, '');
+    const cleanIfsc = paymentSettings.ifscCode.trim().toUpperCase();
+
+    if (cleanPayee.length < 2) {
+      setPaymentSettingsMsg('Please enter a valid payee / business name.');
+      return;
+    }
+    if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(cleanUpi)) {
+      setPaymentSettingsMsg('Please enter a valid receiving UPI ID (e.g. alphorix@okaxis).');
+      return;
+    }
+    if (cleanAccount && !/^[a-zA-Z0-9]{6,32}$/.test(cleanAccount)) {
+      setPaymentSettingsMsg('Bank account number must be 6–32 alphanumeric characters.');
+      return;
+    }
+    if (cleanIfsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfsc)) {
+      setPaymentSettingsMsg('IFSC code must be a valid 11-character Indian IFSC (e.g. HDFC0001234).');
+      return;
+    }
+
+    setSavingPaymentSettings(true);
     try {
       await adminSavePaymentSettings({
-        payeeName: paymentSettings.payeeName,
-        upiId: paymentSettings.upiId,
+        payeeName: cleanPayee,
+        upiId: cleanUpi,
         bankName: paymentSettings.bankName,
-        accountNumber: paymentSettings.accountNumber,
-        ifscCode: paymentSettings.ifscCode,
+        accountNumber: cleanAccount,
+        ifscCode: cleanIfsc,
         instructions: paymentSettings.instructions,
         qrCodeUrl: paymentSettings.qrCodeUrl || '',
       });
-      setPaymentSettingsMsg('Payment receiving details and QR image updated.');
+      setBankFieldsUnlocked(false);
+      setPaymentSettingsMsg('Payment receiving details and QR image updated securely.');
     } catch (err) {
       setPaymentSettingsMsg(
         err instanceof Error ? err.message : 'Unable to save payment settings.'
@@ -859,7 +908,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             : '.';
         setPaymentActionMsg(
           mailRes.sent
-            ? `Payment approved for ${registeredStudentName}. Stage videos unlocked${billNote} Automated approval email sent to ${order.userEmail}.`
+            ? `Payment approved for ${registeredStudentName}. Stage videos unlocked${billNote} Automated approval email sent to ${maskEmail(order.userEmail)}.`
             : `Payment approved for ${registeredStudentName} and stage videos are now unlocked${billNote}`
         );
         return;
@@ -889,7 +938,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await onRefreshCourses();
       setPaymentActionMsg(
         mailRes.sent
-          ? `Moved ${registeredStudentName} to Rejected / Trash (video access locked) and automatically notified ${order.userEmail}.`
+          ? `Moved ${registeredStudentName} to Rejected / Trash (video access locked) and automatically notified ${maskEmail(order.userEmail)}.`
           : `Moved ${registeredStudentName} to Rejected / Trash (restorable anytime).`
       );
     } catch (err) {
@@ -980,10 +1029,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setPaymentActionMsg(
         currentlyUnlocked
           ? emailSent
-            ? `Course access revoked for ${registeredName} (${enr.courseTitle}) and notice sent to ${recipientEmail}.`
+            ? `Course access revoked for ${registeredName} (${enr.courseTitle}) and notice sent to ${maskEmail(recipientEmail)}.`
             : `Course access revoked for ${registeredName} (${enr.courseTitle}).`
           : emailSent
-            ? `Course video access granted to ${registeredName} (${enr.courseTitle}) and confirmation email sent to ${recipientEmail}.`
+            ? `Course video access granted to ${registeredName} (${enr.courseTitle}) and confirmation email sent to ${maskEmail(recipientEmail)}.`
             : `Course video access granted to ${registeredName} (${enr.courseTitle}).`
       );
     } catch (err) {
@@ -1914,17 +1963,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </h1>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setLaunchResetMsg('');
-                  setLaunchResetOpen(true);
-                }}
-                className="px-3.5 py-2 border border-red-500/35 hover:bg-red-500/10 text-red-300 text-xs font-medium rounded-lg inline-flex items-center gap-2 shrink-0 self-start sm:self-auto"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Fresh Launch Reset (Clear Demo Students)
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => setPrivacyMasked((prev) => !prev)}
+                  className={`px-3.5 py-2 border text-xs font-medium rounded-lg inline-flex items-center gap-1.5 shrink-0 ${
+                    privacyMasked
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                      : 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                  }`}
+                >
+                  {privacyMasked ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  {privacyMasked ? 'Privacy Shield: Masked' : 'Privacy Shield: Revealed'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLaunchResetMsg('');
+                    setLaunchResetOpen(true);
+                  }}
+                  className="px-3.5 py-2 border border-red-500/35 hover:bg-red-500/10 text-red-300 text-xs font-medium rounded-lg inline-flex items-center gap-2 shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Fresh Launch Reset (Clear Demo Students)
+                </button>
+              </div>
             </div>
 
             {/* Search Bar for Students & Access */}
@@ -2045,6 +2108,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <tbody className="divide-y divide-white/10">
                     {filteredStudents.map((s) => {
                       const sEnr = enrollments.filter((e) => e.userId === s.uid);
+                      const revealed = isRowRevealed(`stu_${s.uid}`);
                       return (
                         <tr key={s.uid} className="hover:bg-white/[0.02] align-top">
                           <td className="py-3 px-4 font-medium text-white">
@@ -2053,16 +2117,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               {s.experienceLevel}
                             </div>
                           </td>
-                          <td className="py-3 px-4 text-slate-300 space-y-0.5">
-                            <div>{s.email}</div>
+                          <td className="py-3 px-4 text-slate-300 space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span>{revealed ? s.email : maskEmail(s.email)}</span>
+                              {privacyMasked && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleRowReveal(`stu_${s.uid}`)}
+                                  className="px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/5 text-[10px] text-slate-300 inline-flex items-center gap-1"
+                                >
+                                  {revealed ? <EyeOff className="w-2.5 h-2.5" /> : <Eye className="w-2.5 h-2.5" />}
+                                  {revealed ? 'Hide' : 'Show'}
+                                </button>
+                              )}
+                            </div>
                             {s.phone && (
                               <div className="text-[11px] font-mono text-emerald-400">
-                                {s.countryCode || '+91'} {s.phone}
+                                {s.countryCode || '+91'} {revealed ? s.phone : maskPhone(s.phone)}
                               </div>
                             )}
                             {(s.city || s.address) && (
                               <div className="text-[11px] text-slate-400 max-w-xs">
-                                {[s.city, s.address].filter(Boolean).join(' · ')}
+                                {[s.city, s.address ? (revealed ? s.address : maskAddress(s.address)) : '']
+                                  .filter(Boolean)
+                                  .join(' · ')}
                               </div>
                             )}
                           </td>
@@ -2166,11 +2244,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {activeTab === 'payments' && (
           <div className="space-y-8">
-            <div className="border-b border-white/10 pb-5">
-              <div className="text-xs text-slate-400">Admin / Payment Verification, Mentorship Slots & Settings</div>
-              <h1 className="font-display text-2xl font-semibold text-white mt-0.5">
-                Payments, Rejected Trash, Mentorship Batch & QR Settings
-              </h1>
+            <div className="border-b border-white/10 pb-5 flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <div className="text-xs text-slate-400">Admin / Payment Verification, Mentorship Slots & Settings</div>
+                <h1 className="font-display text-2xl font-semibold text-white mt-0.5">
+                  Payments, Rejected Trash, Mentorship Batch & QR Settings
+                </h1>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrivacyMasked((prev) => !prev)}
+                className={`px-3.5 py-2 border text-xs font-medium rounded-lg inline-flex items-center gap-1.5 shrink-0 ${
+                  privacyMasked
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                    : 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                }`}
+              >
+                {privacyMasked ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                {privacyMasked ? 'Privacy Shield: Masked' : 'Privacy Shield: Revealed'}
+              </button>
             </div>
 
             {/* Search Box at Payments & Settings */}
@@ -2296,15 +2388,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="space-y-3">
                     {visiblePendingOrders.map((o) => {
                       const isBusy = busyOrderId === o.orderId;
+                      const revealed = isRowRevealed(`pend_${o.orderId}`);
                       return (
                         <div
                           key={o.orderId}
                           className="p-4 rounded-xl bg-[#080D1A] border border-white/10 space-y-3"
                         >
                           <div className="space-y-1 text-xs">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-semibold text-white text-sm">{o.userName}</span>
-                              <span className="text-slate-300 font-mono">{o.userEmail}</span>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-white text-sm">{o.userName}</span>
+                                <span className="text-slate-300 font-mono">
+                                  {revealed ? o.userEmail : maskEmail(o.userEmail)}
+                                </span>
+                              </div>
+                              {privacyMasked && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleRowReveal(`pend_${o.orderId}`)}
+                                  className="px-2 py-0.5 rounded border border-white/15 hover:bg-white/5 text-[11px] text-slate-300 inline-flex items-center gap-1"
+                                >
+                                  {revealed ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                                  {revealed ? 'Hide Proof' : 'Verify Proof'}
+                                </button>
+                              )}
                             </div>
                             <div className="text-slate-300">
                               Plan: <span className="text-white font-medium">{o.courseTitle}</span> ·
@@ -2317,13 +2424,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <div className="text-slate-300 font-mono">
                               Student UPI ID:{' '}
                               <span className="text-emerald-300 font-medium">
-                                {o.payerUpiId || 'Not provided'}
+                                {o.payerUpiId
+                                  ? revealed
+                                    ? o.payerUpiId
+                                    : maskUpiId(o.payerUpiId)
+                                  : 'Not provided'}
                               </span>
                             </div>
                             <div className="text-slate-400 font-mono">
                               UTR / Ref:{' '}
                               <span className="text-amber-300 font-semibold">
-                                {o.gatewayPaymentId || 'Not provided'}
+                                {o.gatewayPaymentId
+                                  ? revealed
+                                    ? o.gatewayPaymentId
+                                    : maskUtr(o.gatewayPaymentId)
+                                  : 'Not provided'}
                               </span>{' '}
                               · Receipt: {o.receiptNumber}
                             </div>
@@ -2379,6 +2494,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
                     {visibleRejectedOrders.map((o) => {
                       const isBusy = busyOrderId === o.orderId;
+                      const revealed = isRowRevealed(`rej_${o.orderId}`);
                       return (
                         <div
                           key={o.orderId}
@@ -2387,19 +2503,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <div className="space-y-1 text-xs">
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-semibold text-white">{o.userName}</span>
-                              <span className="font-mono text-emerald-400 tabular-nums">
-                                {formatInr(o.totalInr)}
-                              </span>
+                              <div className="flex items-center gap-2">
+                                {privacyMasked && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleRowReveal(`rej_${o.orderId}`)}
+                                    className="px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/5 text-[10px] text-slate-300 inline-flex items-center gap-1"
+                                  >
+                                    {revealed ? <EyeOff className="w-2.5 h-2.5" /> : <Eye className="w-2.5 h-2.5" />}
+                                    {revealed ? 'Hide' : 'Show'}
+                                  </button>
+                                )}
+                                <span className="font-mono text-emerald-400 tabular-nums">
+                                  {formatInr(o.totalInr)}
+                                </span>
+                              </div>
                             </div>
-                            <div className="text-slate-400 font-mono truncate">{o.userEmail}</div>
+                            <div className="text-slate-400 font-mono truncate">
+                              {revealed ? o.userEmail : maskEmail(o.userEmail)}
+                            </div>
                             <div className="text-slate-300">
                               Plan: <span className="text-white">{o.courseTitle}</span>
                             </div>
                             {o.payerUpiId && (
-                              <div className="text-slate-400 font-mono">UPI: {o.payerUpiId}</div>
+                              <div className="text-slate-400 font-mono">
+                                UPI: {revealed ? o.payerUpiId : maskUpiId(o.payerUpiId)}
+                              </div>
                             )}
                             <div className="text-[11px] text-slate-500 font-mono">
-                              UTR: {o.gatewayPaymentId || '—'} · {o.receiptNumber}
+                              UTR: {o.gatewayPaymentId ? (revealed ? o.gatewayPaymentId : maskUtr(o.gatewayPaymentId)) : '—'} · {o.receiptNumber}
                             </div>
                           </div>
 
@@ -2555,6 +2687,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
 
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-[11px] text-slate-400">
+                    Bank account &amp; IFSC fields stay masked unless unlocked for editing.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setBankFieldsUnlocked((prev) => !prev)}
+                    className="px-2.5 py-1 rounded border border-white/15 hover:bg-white/5 text-[11px] text-slate-200 inline-flex items-center gap-1 shrink-0"
+                  >
+                    {bankFieldsUnlocked ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    {bankFieldsUnlocked ? 'Mask Bank Fields' : 'Unlock Bank Fields'}
+                  </button>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs text-slate-300 mb-1">Bank Name (Optional)</label>
@@ -2571,26 +2717,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div>
                     <label className="block text-xs text-slate-300 mb-1">Account No. (Optional)</label>
                     <input
-                      type="text"
+                      type={bankFieldsUnlocked ? 'text' : 'password'}
+                      autoComplete="off"
                       value={paymentSettings.accountNumber}
+                      readOnly={!bankFieldsUnlocked}
                       onChange={(e) =>
                         setPaymentSettings({ ...paymentSettings, accountNumber: e.target.value })
                       }
-                      className="w-full px-3 py-2 bg-[#060911] border border-white/15 rounded-lg text-sm text-white font-mono"
+                      className="w-full px-3 py-2 bg-[#060911] border border-white/15 rounded-lg text-sm text-white font-mono read-only:opacity-80"
                     />
                   </div>
                   <div>
                     <label className="block text-xs text-slate-300 mb-1">IFSC Code (Optional)</label>
                     <input
-                      type="text"
+                      type={bankFieldsUnlocked ? 'text' : 'password'}
+                      autoComplete="off"
                       value={paymentSettings.ifscCode}
+                      readOnly={!bankFieldsUnlocked}
                       onChange={(e) =>
                         setPaymentSettings({
                           ...paymentSettings,
                           ifscCode: e.target.value.toUpperCase(),
                         })
                       }
-                      className="w-full px-3 py-2 bg-[#060911] border border-white/15 rounded-lg text-sm text-white font-mono uppercase"
+                      className="w-full px-3 py-2 bg-[#060911] border border-white/15 rounded-lg text-sm text-white font-mono uppercase read-only:opacity-80"
                     />
                   </div>
                 </div>
@@ -2866,20 +3016,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {visibleLedgerOrders.map((o) => {
                       const isPaid = o.status === 'paid';
                       const isPending = o.status === 'pending';
+                      const revealed = isRowRevealed(`led_${o.orderId}`);
                       return (
                         <tr key={o.orderId} className="hover:bg-white/[0.02]">
                           <td className="py-3 px-4 font-mono text-slate-200">{o.receiptNumber}</td>
                           <td className="py-3 px-4 text-slate-300">
                             <div>{o.userName}</div>
-                            <div className="text-[11px] text-slate-400">{o.userEmail}</div>
+                            <div className="text-[11px] text-slate-400">
+                              {revealed ? o.userEmail : maskEmail(o.userEmail)}
+                            </div>
                           </td>
                           <td className="py-3 px-4 text-white">{o.courseTitle}</td>
                           <td className="py-3 px-4 font-mono text-slate-300">
-                            {o.payerUpiId && (
-                              <div className="text-emerald-300">{o.payerUpiId}</div>
-                            )}
-                            <div className="text-[11px] text-slate-400">
-                              {o.gatewayPaymentId || '—'}
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                {o.payerUpiId && (
+                                  <div className="text-emerald-300">
+                                    {revealed ? o.payerUpiId : maskUpiId(o.payerUpiId)}
+                                  </div>
+                                )}
+                                <div className="text-[11px] text-slate-400">
+                                  {o.gatewayPaymentId
+                                    ? revealed
+                                      ? o.gatewayPaymentId
+                                      : maskUtr(o.gatewayPaymentId)
+                                    : '—'}
+                                </div>
+                              </div>
+                              {privacyMasked && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleRowReveal(`led_${o.orderId}`)}
+                                  className="px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/5 text-[10px] text-slate-300 inline-flex items-center gap-1 shrink-0"
+                                >
+                                  {revealed ? <EyeOff className="w-2.5 h-2.5" /> : <Eye className="w-2.5 h-2.5" />}
+                                  {revealed ? 'Hide' : 'Show'}
+                                </button>
+                              )}
                             </div>
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums text-white">
@@ -2938,7 +3111,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </h1>
               </div>
 
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPrivacyMasked((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border inline-flex items-center gap-1.5 shrink-0 ${
+                    privacyMasked
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                      : 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                  }`}
+                >
+                  {privacyMasked ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  {privacyMasked ? 'Privacy Masked' : 'Revealed'}
+                </button>
                 {(
                   [
                     { id: 'all', label: `All (${supportMessages.length})` },
@@ -3037,11 +3222,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                             <div className="text-xs text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-1">
                               <span className="text-slate-200 font-medium">{msg.userName}</span>
-                              <span>{msg.userEmail}</span>
+                              <span>
+                                {isRowRevealed(`msg_${msg.id}`) ? msg.userEmail : maskEmail(msg.userEmail)}
+                              </span>
                               {msg.phone && (
                                 <span className="font-mono text-slate-300">
-                                  {msg.countryCode} {msg.phone}
+                                  {msg.countryCode} {isRowRevealed(`msg_${msg.id}`) ? msg.phone : maskPhone(msg.phone)}
                                 </span>
+                              )}
+                              {privacyMasked && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleRowReveal(`msg_${msg.id}`)}
+                                  className="px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/5 text-[10px] text-slate-300 inline-flex items-center gap-1"
+                                >
+                                  {isRowRevealed(`msg_${msg.id}`) ? (
+                                    <>
+                                      <EyeOff className="w-2.5 h-2.5" />
+                                      Hide
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Eye className="w-2.5 h-2.5" />
+                                      Show
+                                    </>
+                                  )}
+                                </button>
                               )}
                               <span>{formatDateIndia(msg.createdAt)}</span>
                             </div>
@@ -3135,18 +3341,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </td>
                       </tr>
                     ) : (
-                      leads.map((l) => (
-                        <tr key={l.id} className="hover:bg-white/[0.02]">
-                          <td className="py-3 px-4 font-medium text-white">{l.name}</td>
-                          <td className="py-3 px-4 text-slate-300">
-                            <div>{l.email}</div>
-                            <div className="text-slate-500 font-mono">{l.phone}</div>
-                          </td>
-                          <td className="py-3 px-4 text-emerald-400">{l.topic}</td>
-                          <td className="py-3 px-4 text-slate-300 max-w-xs">{l.message || '—'}</td>
-                          <td className="py-3 px-4 text-slate-400">{formatDateIndia(l.createdAt)}</td>
-                        </tr>
-                      ))
+                      leads.map((l) => {
+                        const revealed = isRowRevealed(`lead_${l.id || l.email}`);
+                        return (
+                          <tr key={l.id} className="hover:bg-white/[0.02]">
+                            <td className="py-3 px-4 font-medium text-white">{l.name}</td>
+                            <td className="py-3 px-4 text-slate-300">
+                              <div className="flex items-center gap-2">
+                                <span>{revealed ? l.email : maskEmail(l.email)}</span>
+                                {privacyMasked && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleRowReveal(`lead_${l.id || l.email}`)}
+                                    className="px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/5 text-[10px] text-slate-300 inline-flex items-center gap-1"
+                                  >
+                                    {revealed ? <EyeOff className="w-2.5 h-2.5" /> : <Eye className="w-2.5 h-2.5" />}
+                                    {revealed ? 'Hide' : 'Show'}
+                                  </button>
+                                )}
+                              </div>
+                              <div className="text-slate-500 font-mono">
+                                {l.phone ? (revealed ? l.phone : maskPhone(l.phone)) : '—'}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-emerald-400">{l.topic}</td>
+                            <td className="py-3 px-4 text-slate-300 max-w-xs">{l.message || '—'}</td>
+                            <td className="py-3 px-4 text-slate-400">{formatDateIndia(l.createdAt)}</td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
