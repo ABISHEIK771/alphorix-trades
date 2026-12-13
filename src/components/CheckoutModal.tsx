@@ -100,6 +100,11 @@ async function parseJsonSafely<T>(
         'Server timed out or is temporarily unavailable. Please try again in a moment.'
       );
     }
+    if (res.status >= 500) {
+      throw new Error(
+        `Backend API error (HTTP ${res.status}). Make sure the latest backend code is pushed and deployed.`
+      );
+    }
     throw new Error(fallbackError);
   }
 }

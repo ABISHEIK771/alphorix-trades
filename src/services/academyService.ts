@@ -54,6 +54,11 @@ async function parseJsonResponseSafely<T>(
     if (res.status === 404) {
       throw new Error('Backend API (/api/*) is unreachable on this domain.');
     }
+    if (res.status >= 500) {
+      throw new Error(
+        `Backend API error (HTTP ${res.status}). Make sure the latest backend code is deployed.`
+      );
+    }
     throw new Error(fallbackError);
   }
 }
