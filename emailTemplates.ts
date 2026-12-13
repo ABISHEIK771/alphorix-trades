@@ -7,6 +7,23 @@ export function escapeEmailHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function sanitizeEmailHeaderText(value: string, maxLen = 180): string {
+  return value.replace(/[\r\n\0\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, maxLen);
+}
+
+function sanitizeEmailUrl(rawUrl: string): string {
+  const cleaned = sanitizeEmailHeaderText(rawUrl, 500);
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Fallback below
+  }
+  return 'https://alphorix-trades.vercel.app/';
+}
+
 function formatRupees(amount: number): string {
   const safeAmount = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
   return `Rs. ${safeAmount.toLocaleString('en-IN')}`;
@@ -56,11 +73,12 @@ export function buildWelcomeEmail(params: {
   studentName: string;
   exploreCoursesUrl: string;
 }): RenderedEmailContent {
-  const rawName = (params.studentName || 'Student').trim() || 'Student';
+  const rawName = sanitizeEmailHeaderText(params.studentName || 'Student', 80) || 'Student';
   const safeName = escapeEmailHtml(rawName);
-  const safeExploreUrl = escapeEmailHtml(params.exploreCoursesUrl);
+  const safeUrlRaw = sanitizeEmailUrl(params.exploreCoursesUrl);
+  const safeExploreUrl = escapeEmailHtml(safeUrlRaw);
 
-  const subject = `Account Registration Confirmation - alphorix Trading Academy`;
+  const subject = sanitizeEmailHeaderText(`Account Registration Confirmation - alphorix Trading Academy`);
 
   const text = [
     'ALPHORIX TRADING ACADEMY',
@@ -71,7 +89,7 @@ export function buildWelcomeEmail(params: {
     `Thank you for registering your student account (${rawName}) with alphorix Trading Academy. Your profile is now active.`,
     '',
     'You may review our structured three-stage trading curriculum at any time using the link below:',
-    params.exploreCoursesUrl,
+    safeUrlRaw,
     '',
     'Yours sincerely,',
     'Team alphorix',
@@ -105,15 +123,19 @@ export function buildCoursePurchaseWaitEmail(params: {
   paymentRef: string;
   payerUpiId?: string;
 }): RenderedEmailContent {
-  const rawName = (params.studentName || 'Student').trim() || 'Student';
+  const rawName = sanitizeEmailHeaderText(params.studentName || 'Student', 80) || 'Student';
+  const rawCourse = sanitizeEmailHeaderText(params.courseTitle || 'Course', 120) || 'Course';
+  const rawReceipt = sanitizeEmailHeaderText(params.receiptNumber || 'Pending', 40) || 'Pending';
+  const rawRef = sanitizeEmailHeaderText(params.paymentRef || 'Submitted', 80) || 'Submitted';
+  const rawUpi = sanitizeEmailHeaderText(params.payerUpiId || 'Online Checkout', 100) || 'Online Checkout';
   const safeName = escapeEmailHtml(rawName);
-  const safeCourse = escapeEmailHtml(params.courseTitle || 'Course');
-  const safeReceipt = escapeEmailHtml(params.receiptNumber || 'Pending');
+  const safeCourse = escapeEmailHtml(rawCourse);
+  const safeReceipt = escapeEmailHtml(rawReceipt);
   const safeAmount = escapeEmailHtml(formatRupees(params.totalInr));
-  const safeRef = escapeEmailHtml(params.paymentRef || 'Submitted');
-  const safeUpi = escapeEmailHtml(params.payerUpiId || 'Online Checkout');
+  const safeRef = escapeEmailHtml(rawRef);
+  const safeUpi = escapeEmailHtml(rawUpi);
 
-  const subject = `Enrollment Receipt (${params.receiptNumber}) - alphorix Trading Academy`;
+  const subject = sanitizeEmailHeaderText(`Enrollment Receipt (${rawReceipt}) - alphorix Trading Academy`);
 
   const text = [
     'ALPHORIX TRADING ACADEMY',
@@ -121,15 +143,15 @@ export function buildCoursePurchaseWaitEmail(params: {
     '',
     `Dear ${rawName},`,
     '',
-    `We acknowledge receipt of your enrollment request for ${params.courseTitle}. Your payment submission is currently pending administrator verification.`,
+    `We acknowledge receipt of your enrollment request for ${rawCourse}. Your payment submission is currently pending administrator verification.`,
     '',
     'Enrollment Summary:',
     `Student Name      : ${rawName}`,
-    `Course Title      : ${params.courseTitle}`,
+    `Course Title      : ${rawCourse}`,
     `Amount Paid       : ${formatRupees(params.totalInr)}`,
-    `Receipt Number    : ${params.receiptNumber}`,
-    `Payment Reference : ${params.paymentRef}`,
-    `Payment Method    : ${params.payerUpiId || 'Online Checkout'}`,
+    `Receipt Number    : ${rawReceipt}`,
+    `Payment Reference : ${rawRef}`,
+    `Payment Method    : ${rawUpi}`,
     'Current Status    : Waiting for Confirmation',
     '',
     'Upon confirmation by our administration team, course modules will be enabled automatically in your Student Portal under My Learning.',
@@ -172,35 +194,38 @@ export function buildAdminDecisionEmail(params: {
   totalInr: number;
   portalUrl: string;
 }): RenderedEmailContent {
-  const rawName = (params.studentName || 'Student').trim() || 'Student';
+  const rawName = sanitizeEmailHeaderText(params.studentName || 'Student', 80) || 'Student';
+  const rawCourse = sanitizeEmailHeaderText(params.courseTitle || 'Course', 120) || 'Course';
+  const rawReceipt = sanitizeEmailHeaderText(params.receiptNumber || '', 40);
+  const safePortalUrlRaw = sanitizeEmailUrl(params.portalUrl);
   const safeName = escapeEmailHtml(rawName);
-  const safeCourse = escapeEmailHtml(params.courseTitle || 'Course');
-  const safeReceipt = escapeEmailHtml(params.receiptNumber || '');
+  const safeCourse = escapeEmailHtml(rawCourse);
+  const safeReceipt = escapeEmailHtml(rawReceipt);
   const safeAmount = escapeEmailHtml(formatRupees(params.totalInr));
-  const safePortalUrl = escapeEmailHtml(params.portalUrl);
+  const safePortalUrl = escapeEmailHtml(safePortalUrlRaw);
 
   if (params.statusType === 'wait') {
     return buildCoursePurchaseWaitEmail({
       studentName: rawName,
-      courseTitle: params.courseTitle,
-      receiptNumber: params.receiptNumber,
+      courseTitle: rawCourse,
+      receiptNumber: rawReceipt,
       totalInr: params.totalInr,
       paymentRef: 'Under Review',
     });
   }
 
   if (params.statusType === 'approved') {
-    const subject = `Course Access Activated (${params.receiptNumber}) - alphorix Trading Academy`;
+    const subject = sanitizeEmailHeaderText(`Course Access Activated (${rawReceipt}) - alphorix Trading Academy`);
     const text = [
       'ALPHORIX TRADING ACADEMY',
       'Official Enrollment Confirmation',
       '',
       `Dear ${rawName},`,
       '',
-      `Your payment of ${formatRupees(params.totalInr)} for ${params.courseTitle} (Receipt ${params.receiptNumber}) has been verified and approved.`,
+      `Your payment of ${formatRupees(params.totalInr)} for ${rawCourse} (Receipt ${rawReceipt}) has been verified and approved.`,
       '',
       'All course lessons are now active in your Student Portal:',
-      params.portalUrl,
+      safePortalUrlRaw,
       '',
       'Yours sincerely,',
       'Team alphorix',
@@ -225,14 +250,14 @@ export function buildAdminDecisionEmail(params: {
     return { subject, text, html };
   }
 
-  const subject = `Payment Verification Required (${params.receiptNumber}) - alphorix Trading Academy`;
+  const subject = sanitizeEmailHeaderText(`Payment Verification Required (${rawReceipt}) - alphorix Trading Academy`);
   const text = [
     'ALPHORIX TRADING ACADEMY',
     'Payment Verification Notice',
     '',
     `Dear ${rawName},`,
     '',
-    `Our team was unable to match your payment transfer of ${formatRupees(params.totalInr)} for ${params.courseTitle} (Receipt ${params.receiptNumber}).`,
+    `Our team was unable to match your payment transfer of ${formatRupees(params.totalInr)} for ${rawCourse} (Receipt ${rawReceipt}).`,
     '',
     'Please reply directly to this message or contact @alphorix.trades on Instagram with your payment screenshot and 12-digit UTR reference so we can complete verification.',
     '',
@@ -266,15 +291,22 @@ export function buildAdminPurchaseAlertEmail(params: {
   paymentRef: string;
   payerUpiId?: string;
 }): RenderedEmailContent {
-  const safeStudent = escapeEmailHtml(params.studentName || 'Student');
-  const safeEmail = escapeEmailHtml(params.studentEmail || 'Not provided');
-  const safeCourse = escapeEmailHtml(params.courseTitle || 'Course');
-  const safeReceipt = escapeEmailHtml(params.receiptNumber || '');
-  const safeAmount = escapeEmailHtml(formatRupees(params.totalInr));
-  const safeRef = escapeEmailHtml(params.paymentRef || '');
-  const safeUpi = escapeEmailHtml(params.payerUpiId || 'Online Checkout');
+  const rawName = sanitizeEmailHeaderText(params.studentName || 'Student', 80) || 'Student';
+  const rawEmail = sanitizeEmailHeaderText(params.studentEmail || 'Not provided', 120) || 'Not provided';
+  const rawCourse = sanitizeEmailHeaderText(params.courseTitle || 'Course', 120) || 'Course';
+  const rawReceipt = sanitizeEmailHeaderText(params.receiptNumber || '', 40);
+  const rawRef = sanitizeEmailHeaderText(params.paymentRef || '', 80);
+  const rawUpi = sanitizeEmailHeaderText(params.payerUpiId || 'Online Checkout', 100) || 'Online Checkout';
 
-  const subject = `New Course Purchase (${params.receiptNumber}) - ${params.studentName}`;
+  const safeStudent = escapeEmailHtml(rawName);
+  const safeEmail = escapeEmailHtml(rawEmail);
+  const safeCourse = escapeEmailHtml(rawCourse);
+  const safeReceipt = escapeEmailHtml(rawReceipt);
+  const safeAmount = escapeEmailHtml(formatRupees(params.totalInr));
+  const safeRef = escapeEmailHtml(rawRef);
+  const safeUpi = escapeEmailHtml(rawUpi);
+
+  const subject = sanitizeEmailHeaderText(`New Course Purchase (${rawReceipt}) - ${rawName}`);
 
   const text = [
     'ALPHORIX TRADING ACADEMY',
@@ -282,13 +314,13 @@ export function buildAdminPurchaseAlertEmail(params: {
     '',
     'A student has submitted a course purchase and is awaiting confirmation:',
     '',
-    `Student Name      : ${params.studentName}`,
-    `Student Email     : ${params.studentEmail || 'Not provided'}`,
-    `Course Purchased  : ${params.courseTitle}`,
+    `Student Name      : ${rawName}`,
+    `Student Email     : ${rawEmail}`,
+    `Course Purchased  : ${rawCourse}`,
     `Amount Paid       : ${formatRupees(params.totalInr)}`,
-    `Receipt Number    : ${params.receiptNumber}`,
-    `UPI / Mode        : ${params.payerUpiId || 'Online Checkout'}`,
-    `UTR / Payment Ref : ${params.paymentRef}`,
+    `Receipt Number    : ${rawReceipt}`,
+    `UPI / Mode        : ${rawUpi}`,
+    `UTR / Payment Ref : ${rawRef}`,
     '',
     'Please open the alphorix Admin Console -> Payments & Settings and click "Approve & Give Video Access" once verified.',
     '',

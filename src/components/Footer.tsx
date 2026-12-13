@@ -90,7 +90,7 @@ export const Footer: React.FC<{
                 <a
                   href={INSTAGRAM_URL}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="hover:text-emerald-400 text-slate-200 transition-colors"
                 >
                   Instagram · {INSTAGRAM_HANDLE}

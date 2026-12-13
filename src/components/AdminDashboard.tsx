@@ -83,6 +83,7 @@ import type {
   UserProfile,
 } from '../types/academy';
 import { formatDateIndia, formatInr, sanitizeId } from '../utils/formatters';
+import { getSafeHttpsUrl, getSafeImageUrl } from '../utils/mediaSource';
 
 type AdminTab = 'analytics' | 'courses' | 'lessons' | 'students' | 'payments' | 'leads';
 
@@ -728,13 +729,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setSavingMentorship(true);
     setMentorshipMsg('');
     try {
+      const trimmedLink = mentorshipSettings.whatsappGroupLink.trim();
+      const safeLink = trimmedLink ? getSafeHttpsUrl(trimmedLink) : '';
+      if (trimmedLink && !safeLink) {
+        setMentorshipMsg('Please enter a valid https:// WhatsApp group invite link.');
+        setSavingMentorship(false);
+        return;
+      }
       await adminSaveMentorshipSettings({
         batchNumber: mentorshipSettings.batchNumber,
         batchSlotSize: mentorshipSettings.batchSlotSize,
         totalCapacity: mentorshipSettings.totalCapacity,
         filledSlots: mentorshipSettings.filledSlots,
         manuallyClosed: mentorshipSettings.manuallyClosed,
-        whatsappGroupLink: mentorshipSettings.whatsappGroupLink,
+        whatsappGroupLink: safeLink || '',
       });
       await onRefreshCourses();
       setMentorshipMsg('Mentorship batch & WhatsApp group settings saved.');
@@ -2450,18 +2458,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {/* Payment QR Code Image Gap */}
                 <div className="p-4 rounded-xl bg-[#080D1A] border border-white/10 flex flex-col sm:flex-row items-center gap-4">
                   <div className="w-28 h-28 rounded-lg border border-dashed border-white/25 bg-[#060911] flex items-center justify-center overflow-hidden shrink-0">
-                    {paymentSettings.qrCodeUrl ? (
-                      <img
-                        src={paymentSettings.qrCodeUrl}
-                        alt="Admin UPI Payment QR Code"
-                        className="w-full h-full object-contain bg-white p-1"
-                      />
-                    ) : (
-                      <div className="text-center p-2 space-y-1">
-                        <QrCode className="w-6 h-6 text-slate-500 mx-auto" />
-                        <div className="text-[10px] text-slate-500 leading-tight">QR Image Gap</div>
-                      </div>
-                    )}
+                    {(() => {
+                      const safeQrUrl = getSafeImageUrl(paymentSettings.qrCodeUrl || '');
+                      return safeQrUrl ? (
+                        <img
+                          src={safeQrUrl}
+                          alt="Admin UPI Payment QR Code"
+                          className="w-full h-full object-contain bg-white p-1"
+                        />
+                      ) : (
+                        <div className="text-center p-2 space-y-1">
+                          <QrCode className="w-6 h-6 text-slate-500 mx-auto" />
+                          <div className="text-[10px] text-slate-500 leading-tight">QR Image Gap</div>
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div className="flex-1 space-y-2 text-xs">
                     <div className="font-medium text-white">Payment QR Code Image</div>

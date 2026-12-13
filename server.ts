@@ -328,13 +328,76 @@ try {
   // Start with empty welcome ledger if corrupt
 }
 
+function addBoundedSetItem(set: Set<string>, value: string, maxSize = 2000): void {
+  if (set.size >= maxSize) {
+    const oldest = set.values().next().value;
+    if (typeof oldest === 'string') set.delete(oldest);
+  }
+  set.add(value);
+}
+
+function setBoundedMapValue<K, V>(map: Map<K, V>, key: K, value: V, maxSize = 2000): void {
+  if (map.size >= maxSize && !map.has(key)) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, value);
+}
+
 function recordWelcomeSentUid(uid: string): void {
-  sentWelcomeUids.add(uid);
+  addBoundedSetItem(sentWelcomeUids, uid, 5000);
   try {
     fs.writeFileSync(WELCOME_SENT_FILE, JSON.stringify(Array.from(sentWelcomeUids)), 'utf-8');
   } catch {
     // Non-fatal persistence fallback
   }
+}
+
+const DEFAULT_CANONICAL_APP_ORIGIN = 'https://alphorix-trades.vercel.app';
+
+function getAllowedAppHostnames(): Set<string> {
+  const allowed = new Set<string>([
+    'alphorix-trades.vercel.app',
+    'localhost',
+    '127.0.0.1',
+    '[::1]',
+  ]);
+  for (const raw of [
+    process.env.APP_URL,
+    process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+  ]) {
+    const cleaned = cleanEnvValue(raw);
+    if (!cleaned || cleaned === 'MY_APP_URL') continue;
+    try {
+      const normalized = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+      const hostname = new URL(normalized).hostname.toLowerCase();
+      if (hostname) allowed.add(hostname);
+    } catch {
+      // Ignore invalid env host strings
+    }
+  }
+  return allowed;
+}
+
+function isAllowedHostHeader(rawHost: string): boolean {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed || trimmed.length > 200) return false;
+  let hostname = trimmed;
+  if (trimmed.startsWith('[')) {
+    const endBracket = trimmed.indexOf(']');
+    hostname = endBracket > 0 ? trimmed.slice(0, endBracket + 1) : trimmed;
+  } else {
+    hostname = trimmed.replace(/:\d+$/, '');
+  }
+  if (!hostname) return false;
+
+  const allowedExact = getAllowedAppHostnames();
+  if (allowedExact.has(hostname)) return true;
+  if (/^alphorix-trades-[a-z0-9-]+\.vercel\.app$/.test(hostname)) return true;
+  if (/^[a-z0-9-]+\.([a-z0-9-]+\.)?run\.app$/.test(hostname)) return true;
+  return false;
 }
 
 function resolveAppOrigin(req: express.Request): string {
@@ -351,8 +414,11 @@ function resolveAppOrigin(req: express.Request): string {
     typeof req.headers['x-forwarded-host'] === 'string'
       ? req.headers['x-forwarded-host'].split(',')[0].trim()
       : '';
-  const host = (fwdHost || req.get('host') || 'localhost:3000').replace(/[^a-zA-Z0-9.:-]/g, '');
-  return `${proto}://${host}`;
+  const candidateHost = (fwdHost || req.get('host') || '').replace(/[^a-zA-Z0-9.:\-[\]]/g, '');
+  if (candidateHost && isAllowedHostHeader(candidateHost)) {
+    return `${proto}://${candidateHost}`;
+  }
+  return DEFAULT_CANONICAL_APP_ORIGIN;
 }
 
 function isSmtpAuthError(error: unknown): boolean {
@@ -377,6 +443,7 @@ interface EmailDeliveryLogEntry {
 
 const recentEmailLogs: EmailDeliveryLogEntry[] = [];
 const recentWelcomeCooldown = new Map<string, number>();
+const welcomeSendCountByUid = new Map<string, number>();
 const pendingWelcomeUids = new Set<string>();
 const sentPurchaseOrderIds = new Set<string>();
 const recentDecisionEmailCooldown = new Map<string, number>();
@@ -427,6 +494,12 @@ function pushEmailLog(entry: EmailDeliveryLogEntry): void {
   }
 }
 
+const STRICT_EMAIL_REGEX = /^[^\s@<>()[\]\\,;:\"]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
+function sanitizeHeaderValue(value: string, maxLen = 200): string {
+  return value.replace(/[\r\n\0\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, maxLen);
+}
+
 async function sendAcademyEmail(params: {
   to: string;
   subject: string;
@@ -435,7 +508,12 @@ async function sendAcademyEmail(params: {
   emailType?: string;
 }): Promise<{ sent: boolean; reason: string | null }> {
   const emailType = params.emailType || 'academy_email';
-  const toHint = maskEmailAddress(params.to) || 'recipient';
+  const cleanTo = sanitizeHeaderValue(params.to, 120);
+  const cleanSubject = sanitizeHeaderValue(params.subject, 200) || 'alphorix Trading Academy Notice';
+  if (!STRICT_EMAIL_REGEX.test(cleanTo)) {
+    return { sent: false, reason: 'invalid_recipient' };
+  }
+  const toHint = maskEmailAddress(cleanTo) || 'recipient';
 
   await ensureSmtpVerifiedOnce();
 
@@ -448,8 +526,8 @@ async function sendAcademyEmail(params: {
           : buildGmailTransporter(activeGmailUser, GMAIL_APP_PASSWORD, mode);
       const info = await transporter.sendMail({
         from: `"alphorix Trading Academy" <${activeGmailUser}>`,
-        to: params.to,
-        subject: params.subject,
+        to: cleanTo,
+        subject: cleanSubject,
         text: params.text,
         messageId: `<${crypto.randomUUID()}@gmail.com>`,
         ...(params.html ? { html: params.html } : {}),
@@ -545,8 +623,8 @@ async function sendAcademyEmail(params: {
         },
         body: JSON.stringify({
           from: RESEND_FROM_EMAIL,
-          to: [params.to],
-          subject: params.subject,
+          to: [cleanTo],
+          subject: cleanSubject,
           text: params.text,
           ...(params.html ? { html: params.html } : {}),
         }),
@@ -845,7 +923,165 @@ function resolveSafeImageExtension(contentTypeHeader: string, filenameHeader: st
   return null;
 }
 
+function hasValidImageMagicBytes(buf: Buffer, ext: string): boolean {
+  if (buf.length < 12) return false;
+  if (ext === '.png') {
+    return (
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (ext === '.jpg' || ext === '.jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (ext === '.webp') {
+    return (
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+function hasValidVideoMagicBytes(buf: Buffer, ext: string): boolean {
+  if (buf.length < 12) return false;
+  if (ext === '.webm') {
+    return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+  }
+  if (ext === '.mp4' || ext === '.mov' || ext === '.m4v') {
+    const boxType = buf.subarray(4, 8).toString('ascii');
+    return boxType === 'ftyp' || boxType === 'moov' || boxType === 'mdat' || boxType === 'wide';
+  }
+  return false;
+}
+
+function getClientIp(req: express.Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim().slice(0, 64);
+  }
+  return (req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
+}
+
+function createSlidingRateLimiter(opts: { windowMs: number; maxHits: number; maxEntries?: number }) {
+  const store = new Map<string, { count: number; resetAt: number }>();
+  const maxEntries = opts.maxEntries ?? 4000;
+
+  return function checkLimit(key: string): { allowed: boolean; retryAfterSec: number } {
+    const now = Date.now();
+    if (store.size > maxEntries) {
+      for (const [k, entry] of store.entries()) {
+        if (entry.resetAt <= now || store.size > maxEntries) {
+          store.delete(k);
+          if (store.size <= maxEntries * 0.8) break;
+        }
+      }
+    }
+    const existing = store.get(key);
+    if (!existing || existing.resetAt <= now) {
+      store.set(key, { count: 1, resetAt: now + opts.windowMs });
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    if (existing.count >= opts.maxHits) {
+      return {
+        allowed: false,
+        retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+      };
+    }
+    existing.count += 1;
+    return { allowed: true, retryAfterSec: 0 };
+  };
+}
+
+const apiGlobalLimiter = createSlidingRateLimiter({ windowMs: 60_000, maxHits: 120 });
+const couponLimiter = createSlidingRateLimiter({ windowMs: 60_000, maxHits: 15 });
+const orderCreateLimiter = createSlidingRateLimiter({ windowMs: 60_000, maxHits: 12 });
+const orderVerifyLimiter = createSlidingRateLimiter({ windowMs: 60_000, maxHits: 12 });
+const welcomeEmailLimiter = createSlidingRateLimiter({ windowMs: 600_000, maxHits: 3 });
+const adminApiLimiter = createSlidingRateLimiter({ windowMs: 60_000, maxHits: 45 });
+
+function enforceRateLimit(
+  limiter: (key: string) => { allowed: boolean; retryAfterSec: number },
+  key: string,
+  res: express.Response
+): boolean {
+  const verdict = limiter(key);
+  if (!verdict.allowed) {
+    res.setHeader('Retry-After', String(verdict.retryAfterSec));
+    res.status(429).json({
+      error: `Too many requests. Please wait ${verdict.retryAfterSec} seconds and try again.`,
+    });
+    return false;
+  }
+  return true;
+}
+
+function isAllowedOriginHeader(originHeader: string): boolean {
+  try {
+    const parsed = new URL(originHeader);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    return isAllowedHostHeader(parsed.host);
+  } catch {
+    return false;
+  }
+}
+
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  const protoHeader = req.headers['x-forwarded-proto'];
+  if (req.secure || (typeof protoHeader === 'string' && protoHeader.split(',')[0].trim() === 'https')) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (originHeader) {
+    if (!isAllowedOriginHeader(originHeader)) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.status(403).json({ error: 'Cross-origin API request rejected.' });
+        return;
+      }
+    } else {
+      res.setHeader('Access-Control-Allow-Origin', originHeader);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Filename');
+    }
+  }
+
+  if (req.method === 'OPTIONS') {
+    if (originHeader && !isAllowedOriginHeader(originHeader)) {
+      res.status(403).json({ error: 'Cross-origin preflight rejected.' });
+      return;
+    }
+    res.status(204).end();
+    return;
+  }
+
+  const clientIp = getClientIp(req);
+  if (!enforceRateLimit(apiGlobalLimiter, `ip:${clientIp}`, res)) {
+    return;
+  }
+  next();
+});
+
 app.use(express.json({ limit: '64kb' }));
 
 function wrapAsyncRoute(
@@ -877,6 +1113,7 @@ app.use(
     fallthrough: true,
     setHeaders: (res) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Accept-Ranges', 'bytes');
     },
   }),
@@ -893,6 +1130,7 @@ app.use(
     fallthrough: true,
     setHeaders: (res) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Accept-Ranges', 'bytes');
     },
   }),
@@ -909,6 +1147,7 @@ app.use(
     fallthrough: true,
     setHeaders: (res) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     },
   }),
   (_req, res) => {
@@ -926,6 +1165,9 @@ app.post('/api/admin/upload-image', wrapAsyncRoute(async (req, res) => {
   const adminAllowed = await isAdminUser(authResult.decoded, authResult.token);
   if (!adminAllowed) {
     res.status(403).json({ error: 'Administrator verification required to upload QR image.' });
+    return;
+  }
+  if (!enforceRateLimit(adminApiLimiter, `admin:${authResult.decoded.uid}:${getClientIp(req)}`, res)) {
     return;
   }
 
@@ -952,6 +1194,9 @@ app.post('/api/admin/upload-image', wrapAsyncRoute(async (req, res) => {
 
   let totalBytes = 0;
   let aborted = false;
+  let completed = false;
+  let magicChecked = false;
+  let headBuffer: Buffer = Buffer.alloc(0);
   const writeStream = fs.createWriteStream(targetPath, { flags: 'wx' });
 
   const cleanupPartial = () => {
@@ -962,6 +1207,22 @@ app.post('/api/admin/upload-image', wrapAsyncRoute(async (req, res) => {
 
   req.on('data', (chunk: Buffer) => {
     if (aborted) return;
+    if (!magicChecked) {
+      headBuffer = Buffer.concat([headBuffer, chunk.subarray(0, 16)]);
+      if (headBuffer.length >= 12) {
+        magicChecked = true;
+        if (!hasValidImageMagicBytes(headBuffer, ext)) {
+          aborted = true;
+          req.pause();
+          writeStream.destroy();
+          cleanupPartial();
+          if (!res.headersSent) {
+            res.status(400).json({ error: 'Invalid image file signature. Only PNG, JPG, or WebP files are accepted.' });
+          }
+          return;
+        }
+      }
+    }
     totalBytes += chunk.length;
     if (totalBytes > MAX_IMAGE_BYTES) {
       aborted = true;
@@ -987,6 +1248,14 @@ app.post('/api/admin/upload-image', wrapAsyncRoute(async (req, res) => {
     cleanupPartial();
   });
 
+  req.on('close', () => {
+    if (!completed && !aborted) {
+      aborted = true;
+      writeStream.destroy();
+      cleanupPartial();
+    }
+  });
+
   req.on('error', () => {
     aborted = true;
     writeStream.destroy();
@@ -1006,14 +1275,16 @@ app.post('/api/admin/upload-image', wrapAsyncRoute(async (req, res) => {
 
   req.on('end', () => {
     if (aborted) return;
-    if (totalBytes === 0) {
+    if (totalBytes === 0 || (!magicChecked && !hasValidImageMagicBytes(headBuffer, ext))) {
+      aborted = true;
       writeStream.destroy();
       cleanupPartial();
       if (!res.headersSent) {
-        res.status(400).json({ error: 'Uploaded image file is empty.' });
+        res.status(400).json({ error: 'Uploaded image file is empty or invalid.' });
       }
       return;
     }
+    completed = true;
     writeStream.end(() => {
       if (!aborted && !res.headersSent) {
         res.json({
@@ -1036,6 +1307,9 @@ app.post('/api/admin/upload-video', wrapAsyncRoute(async (req, res) => {
   const adminAllowed = await isAdminUser(authResult.decoded, authResult.token);
   if (!adminAllowed) {
     res.status(403).json({ error: 'Administrator verification required to upload videos.' });
+    return;
+  }
+  if (!enforceRateLimit(adminApiLimiter, `admin:${authResult.decoded.uid}:${getClientIp(req)}`, res)) {
     return;
   }
 
@@ -1062,6 +1336,9 @@ app.post('/api/admin/upload-video', wrapAsyncRoute(async (req, res) => {
 
   let totalBytes = 0;
   let aborted = false;
+  let completed = false;
+  let magicChecked = false;
+  let headBuffer: Buffer = Buffer.alloc(0);
   const writeStream = fs.createWriteStream(targetPath, { flags: 'wx' });
 
   const cleanupPartial = () => {
@@ -1072,6 +1349,22 @@ app.post('/api/admin/upload-video', wrapAsyncRoute(async (req, res) => {
 
   req.on('data', (chunk: Buffer) => {
     if (aborted) return;
+    if (!magicChecked) {
+      headBuffer = Buffer.concat([headBuffer, chunk.subarray(0, 16)]);
+      if (headBuffer.length >= 12) {
+        magicChecked = true;
+        if (!hasValidVideoMagicBytes(headBuffer, ext)) {
+          aborted = true;
+          req.pause();
+          writeStream.destroy();
+          cleanupPartial();
+          if (!res.headersSent) {
+            res.status(400).json({ error: 'Invalid video file signature. Only MP4, WebM, or MOV files are accepted.' });
+          }
+          return;
+        }
+      }
+    }
     totalBytes += chunk.length;
     if (totalBytes > MAX_VIDEO_BYTES) {
       aborted = true;
@@ -1097,6 +1390,14 @@ app.post('/api/admin/upload-video', wrapAsyncRoute(async (req, res) => {
     cleanupPartial();
   });
 
+  req.on('close', () => {
+    if (!completed && !aborted) {
+      aborted = true;
+      writeStream.destroy();
+      cleanupPartial();
+    }
+  });
+
   req.on('error', () => {
     aborted = true;
     writeStream.destroy();
@@ -1116,14 +1417,16 @@ app.post('/api/admin/upload-video', wrapAsyncRoute(async (req, res) => {
 
   req.on('end', () => {
     if (aborted) return;
-    if (totalBytes === 0) {
+    if (totalBytes === 0 || (!magicChecked && !hasValidVideoMagicBytes(headBuffer, ext))) {
+      aborted = true;
       writeStream.destroy();
       cleanupPartial();
       if (!res.headersSent) {
-        res.status(400).json({ error: 'Uploaded video file is empty.' });
+        res.status(400).json({ error: 'Uploaded video file is empty or invalid.' });
       }
       return;
     }
+    completed = true;
     writeStream.end(() => {
       if (!aborted && !res.headersSent) {
         res.json({
@@ -1154,7 +1457,6 @@ app.get('/api/payments/config', (_req, res) => {
     currency: 'INR',
     emailConfigured: effectiveStatus === 'ready',
     emailStatus: effectiveStatus,
-    adminEmail: BOOTSTRAP_ADMIN_EMAIL,
   });
 });
 
@@ -1167,6 +1469,9 @@ app.get('/api/admin/email-diagnostics', wrapAsyncRoute(async (req, res) => {
   const adminAllowed = await isAdminUser(authResult.decoded, authResult.token);
   if (!adminAllowed) {
     res.status(403).json({ error: 'Administrator access required.' });
+    return;
+  }
+  if (!enforceRateLimit(adminApiLimiter, `admin:${authResult.decoded.uid}:${getClientIp(req)}`, res)) {
     return;
   }
 
@@ -1195,10 +1500,13 @@ app.post('/api/admin/test-email', wrapAsyncRoute(async (req, res) => {
     res.status(403).json({ error: 'Administrator access required.' });
     return;
   }
+  if (!enforceRateLimit(adminApiLimiter, `admin:${authResult.decoded.uid}:${getClientIp(req)}`, res)) {
+    return;
+  }
 
-  const rawTo = typeof req.body?.toEmail === 'string' ? req.body.toEmail.trim() : '';
+  const rawTo = typeof req.body?.toEmail === 'string' ? sanitizeHeaderValue(req.body.toEmail, 120) : '';
   const toEmail = rawTo || ADMIN_PAYMENT_NOTIFY_EMAIL;
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+  if (!STRICT_EMAIL_REGEX.test(toEmail)) {
     res.status(400).json({ error: 'Please enter a valid recipient email address.' });
     return;
   }
@@ -1240,14 +1548,18 @@ app.post('/api/email/welcome', wrapAsyncRoute(async (req, res) => {
   }
 
   const uid = authResult.decoded.uid;
-  const studentEmail = resolveDecodedEmail(authResult.decoded);
-  if (!studentEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(studentEmail)) {
+  const studentEmail = sanitizeHeaderValue(resolveDecodedEmail(authResult.decoded), 120);
+  if (!studentEmail || !STRICT_EMAIL_REGEX.test(studentEmail)) {
     res.json({ sent: false, alreadySent: false, reason: 'no_student_email' });
     return;
   }
 
   if (ADMIN_EMAILS.includes(studentEmail.toLowerCase())) {
     res.json({ sent: false, alreadySent: false, reason: 'admin_skipped' });
+    return;
+  }
+
+  if (!enforceRateLimit(welcomeEmailLimiter, `welcome:${uid}`, res)) {
     return;
   }
 
@@ -1258,12 +1570,13 @@ app.post('/api/email/welcome', wrapAsyncRoute(async (req, res) => {
 
   const isExplicitSignup = req.body?.isExplicitSignup === true;
   const lastCooldown = recentWelcomeCooldown.get(uid) || 0;
-  if (Date.now() - lastCooldown < 15_000) {
+  if (Date.now() - lastCooldown < 60_000) {
     res.json({ sent: false, alreadySent: true, reason: 'cooldown_recent' });
     return;
   }
 
-  if (sentWelcomeUids.has(uid) && !isExplicitSignup) {
+  const priorCount = welcomeSendCountByUid.get(uid) || 0;
+  if (sentWelcomeUids.has(uid) && (!isExplicitSignup || priorCount >= 2)) {
     res.json({ sent: false, alreadySent: true, reason: 'already_sent' });
     return;
   }
@@ -1293,7 +1606,8 @@ app.post('/api/email/welcome', wrapAsyncRoute(async (req, res) => {
     });
 
     if (emailRes.sent) {
-      recentWelcomeCooldown.set(uid, Date.now());
+      setBoundedMapValue(recentWelcomeCooldown, uid, Date.now(), 5000);
+      setBoundedMapValue(welcomeSendCountByUid, uid, priorCount + 1, 5000);
       recordWelcomeSentUid(uid);
     }
 
@@ -1312,6 +1626,9 @@ app.post('/api/payments/validate-coupon', wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {
     res.status(401).json({ error: 'Authentication required to validate coupons.' });
+    return;
+  }
+  if (!enforceRateLimit(couponLimiter, `coupon:${authResult.decoded.uid}:${getClientIp(req)}`, res)) {
     return;
   }
 
@@ -1339,6 +1656,9 @@ app.post('/api/payments/create-order', wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {
     res.status(401).json({ error: 'Please sign in before creating an order.' });
+    return;
+  }
+  if (!enforceRateLimit(orderCreateLimiter, `order:${authResult.decoded.uid}:${getClientIp(req)}`, res)) {
     return;
   }
 
@@ -1400,7 +1720,8 @@ app.post('/api/payments/create-order', wrapAsyncRoute(async (req, res) => {
 
       if (!rzpRes.ok) {
         const errText = await rzpRes.text();
-        res.status(502).json({ error: `Razorpay order creation failed: ${errText}` });
+        console.warn('[Razorpay] Order creation error:', rzpRes.status, errText.slice(0, 300));
+        res.status(502).json({ error: 'Payment gateway could not create order. Please try again.' });
         return;
       }
 
@@ -1489,6 +1810,9 @@ app.post('/api/payments/verify', wrapAsyncRoute(async (req, res) => {
     res.status(401).json({ error: 'Authentication required to verify payment.' });
     return;
   }
+  if (!enforceRateLimit(orderVerifyLimiter, `verify:${authResult.decoded.uid}:${getClientIp(req)}`, res)) {
+    return;
+  }
 
   const orderToken = typeof req.body?.orderToken === 'string' ? req.body.orderToken : '';
   const claims = verifySignedPayload(orderToken);
@@ -1506,24 +1830,31 @@ app.post('/api/payments/verify', wrapAsyncRoute(async (req, res) => {
   }
 
   const bodyStudentEmail =
-    typeof req.body?.studentEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(req.body.studentEmail.trim())
-      ? req.body.studentEmail.trim()
+    typeof req.body?.studentEmail === 'string' && STRICT_EMAIL_REGEX.test(sanitizeHeaderValue(req.body.studentEmail, 120))
+      ? sanitizeHeaderValue(req.body.studentEmail, 120)
       : '';
-  const studentEmail = resolveDecodedEmail(authResult.decoded) || bodyStudentEmail;
-  const studentName = await resolveRegisteredStudentName({
-    uid: authResult.decoded.uid,
-    idToken: authResult.token,
-    bodyName: req.body?.studentName,
-    decodedName: authResult.decoded.name,
-    fallbackEmail: studentEmail,
-  });
+  const studentEmail = sanitizeHeaderValue(resolveDecodedEmail(authResult.decoded), 120) || bodyStudentEmail;
+  const studentName = sanitizeHeaderValue(
+    await resolveRegisteredStudentName({
+      uid: authResult.decoded.uid,
+      idToken: authResult.token,
+      bodyName: req.body?.studentName,
+      decodedName: authResult.decoded.name,
+      fallbackEmail: studentEmail,
+    }),
+    80
+  );
   const payerUpiId =
-    typeof req.body?.payerUpiId === 'string' ? req.body.payerUpiId.trim().slice(0, 100) : '';
-  const orderId = String(claims.orderId || '');
-  const courseId = String(claims.courseId || '');
-  const courseTitle = String(claims.courseTitle || 'Course');
-  const receiptNumber = String(claims.receiptNumber || '');
+    typeof req.body?.payerUpiId === 'string' ? sanitizeHeaderValue(req.body.payerUpiId, 100) : '';
+  const orderId = sanitizeHeaderValue(String(claims.orderId || ''), 128);
+  const courseId = sanitizeHeaderValue(String(claims.courseId || ''), 128);
+  const courseTitle = sanitizeHeaderValue(String(claims.courseTitle || 'Course'), 120);
+  const receiptNumber = sanitizeHeaderValue(String(claims.receiptNumber || ''), 40);
   const totalInr = Number(claims.totalInr || 0);
+  if (!/^[a-zA-Z0-9_-]{2,128}$/.test(courseId) || !Number.isFinite(totalInr) || totalInr < 1) {
+    res.status(400).json({ error: 'Invalid payment order payload.' });
+    return;
+  }
 
   if (courseId === 'mentorship') {
     const slotStatus = await checkMentorshipSlotAvailability(authResult.token);
@@ -1536,9 +1867,9 @@ app.post('/api/payments/verify', wrapAsyncRoute(async (req, res) => {
   }
 
   if (HAS_RAZORPAY && typeof req.body?.razorpay_payment_id === 'string') {
-    const rzpOrderId = typeof req.body?.razorpay_order_id === 'string' ? req.body.razorpay_order_id : '';
-    const rzpPaymentId = req.body.razorpay_payment_id;
-    const rzpSignature = typeof req.body?.razorpay_signature === 'string' ? req.body.razorpay_signature : '';
+    const rzpOrderId = typeof req.body?.razorpay_order_id === 'string' ? sanitizeHeaderValue(req.body.razorpay_order_id, 80) : '';
+    const rzpPaymentId = sanitizeHeaderValue(req.body.razorpay_payment_id, 80);
+    const rzpSignature = typeof req.body?.razorpay_signature === 'string' ? sanitizeHeaderValue(req.body.razorpay_signature, 128) : '';
 
     if (!rzpOrderId || !rzpPaymentId || !rzpSignature || rzpOrderId !== claims.gatewayOrderId) {
       res.status(400).json({ error: 'Missing or mismatched Razorpay payment identifiers.' });
@@ -1558,7 +1889,7 @@ app.post('/api/payments/verify', wrapAsyncRoute(async (req, res) => {
     }
 
     const alreadySentOrderEmail = orderId ? sentPurchaseOrderIds.has(orderId) : false;
-    if (orderId) sentPurchaseOrderIds.add(orderId);
+    if (orderId) addBoundedSetItem(sentPurchaseOrderIds, orderId, 5000);
 
     const purchaseWaitEmail = buildCoursePurchaseWaitEmail({
       studentName,
@@ -1608,7 +1939,6 @@ app.post('/api/payments/verify', wrapAsyncRoute(async (req, res) => {
       emailSent: emailRes.sent,
       emailReason: emailRes.reason,
       emailMode: emailRes.sent ? 'gmail_smtp' : 'manual_gmail',
-      adminNotifyEmail: ADMIN_PAYMENT_NOTIFY_EMAIL,
       payerUpiId,
       paymentGateway: 'razorpay',
       orderId: claims.orderId,
@@ -1628,9 +1958,10 @@ app.post('/api/payments/verify', wrapAsyncRoute(async (req, res) => {
     return;
   }
 
-  const transactionRef = typeof req.body?.transactionRef === 'string'
-    ? req.body.transactionRef.trim()
-    : (typeof req.body?.instrumentDetail === 'string' ? req.body.instrumentDetail.trim() : '');
+  const rawTxRef = typeof req.body?.transactionRef === 'string'
+    ? req.body.transactionRef
+    : (typeof req.body?.instrumentDetail === 'string' ? req.body.instrumentDetail : '');
+  const transactionRef = sanitizeHeaderValue(rawTxRef, 70);
 
   if (!transactionRef || transactionRef.length < 4 || transactionRef.length > 70) {
     res.status(400).json({ error: 'Please enter a valid UTR / Transaction Reference ID (4–70 characters).' });
@@ -1638,13 +1969,17 @@ app.post('/api/payments/verify', wrapAsyncRoute(async (req, res) => {
   }
 
   const gatewayPaymentId = `UTR_${transactionRef.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 60)}`;
+  if (gatewayPaymentId.length < 5) {
+    res.status(400).json({ error: 'UTR / Transaction Reference ID must contain alphanumeric characters.' });
+    return;
+  }
   const verificationSignature = crypto
     .createHmac('sha256', HMAC_SECRET)
     .update(`${claims.gatewayOrderId}|${gatewayPaymentId}|${claims.uid}|${totalInr}`)
     .digest('hex');
 
   const alreadySentOrderEmail = orderId ? sentPurchaseOrderIds.has(orderId) : false;
-  if (orderId) sentPurchaseOrderIds.add(orderId);
+  if (orderId) addBoundedSetItem(sentPurchaseOrderIds, orderId, 5000);
 
   const purchaseWaitEmail = buildCoursePurchaseWaitEmail({
     studentName,
@@ -1694,7 +2029,6 @@ app.post('/api/payments/verify', wrapAsyncRoute(async (req, res) => {
     emailSent: emailRes.sent,
     emailReason: emailRes.reason,
     emailMode: emailRes.sent ? 'gmail_smtp' : 'manual_gmail',
-    adminNotifyEmail: ADMIN_PAYMENT_NOTIFY_EMAIL,
     payerUpiId,
     paymentGateway: 'manual_upi',
     orderId: claims.orderId,
@@ -1724,15 +2058,18 @@ app.post('/api/admin/notify-payment', wrapAsyncRoute(async (req, res) => {
     res.status(403).json({ error: 'Administrator access required.' });
     return;
   }
+  if (!enforceRateLimit(adminApiLimiter, `admin:${authResult.decoded.uid}:${getClientIp(req)}`, res)) {
+    return;
+  }
 
-  const toEmail = typeof req.body?.toEmail === 'string' ? req.body.toEmail.trim() : '';
-  const studentName = typeof req.body?.studentName === 'string' ? req.body.studentName.trim() : 'Student';
-  const courseTitle = typeof req.body?.courseTitle === 'string' ? req.body.courseTitle.trim() : 'Course';
-  const receiptNumber = typeof req.body?.receiptNumber === 'string' ? req.body.receiptNumber.trim() : '';
+  const toEmail = typeof req.body?.toEmail === 'string' ? sanitizeHeaderValue(req.body.toEmail, 120) : '';
+  const studentName = typeof req.body?.studentName === 'string' ? sanitizeHeaderValue(req.body.studentName, 80) : 'Student';
+  const courseTitle = typeof req.body?.courseTitle === 'string' ? sanitizeHeaderValue(req.body.courseTitle, 120) : 'Course';
+  const receiptNumber = typeof req.body?.receiptNumber === 'string' ? sanitizeHeaderValue(req.body.receiptNumber, 40) : '';
   const totalInr = Number(req.body?.totalInr || 0);
   const statusType = req.body?.statusType;
 
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+  if (!STRICT_EMAIL_REGEX.test(toEmail)) {
     res.status(400).json({ error: 'Valid student email is required.' });
     return;
   }
@@ -1770,7 +2107,7 @@ app.post('/api/admin/notify-payment', wrapAsyncRoute(async (req, res) => {
     emailType: `admin_decision_${statusType}`,
   });
   if (emailRes.sent) {
-    recentDecisionEmailCooldown.set(dedupeKey, Date.now());
+    setBoundedMapValue(recentDecisionEmailCooldown, dedupeKey, Date.now(), 2000);
   }
   res.json({
     sent: emailRes.sent,
@@ -1806,7 +2143,9 @@ app.use(
       const msg =
         errObj?.type === 'entity.parse.failed'
           ? 'Invalid JSON request body.'
-          : errObj?.message || 'Internal server error.';
+          : status >= 500
+            ? 'Internal server error.'
+            : errObj?.message || 'Request could not be processed.';
       res.status(status).json({ error: msg });
       return;
     }

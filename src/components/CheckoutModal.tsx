@@ -32,6 +32,7 @@ import type {
   UserProfile,
 } from '../types/academy';
 import { downloadTextFile, formatInr } from '../utils/formatters';
+import { getSafeImageUrl } from '../utils/mediaSource';
 
 interface CheckoutModalProps {
   course: Course | null;
@@ -652,22 +653,25 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
 
                 <div className="sm:col-span-5 flex flex-col items-center justify-center">
-                  {paymentSettings.qrCodeUrl ? (
-                    <div className="p-2 rounded-lg bg-white border border-white/20">
-                      <img
-                        src={paymentSettings.qrCodeUrl}
-                        alt="Payment QR Code"
-                        className="w-32 h-32 object-contain"
-                      />
-                    </div>
-                  ) : (
+                  {(() => {
+                    const safeQrUrl = getSafeImageUrl(paymentSettings.qrCodeUrl || '');
+                    return safeQrUrl ? (
+                      <div className="p-2 rounded-lg bg-white border border-white/20">
+                        <img
+                          src={safeQrUrl}
+                          alt="Payment QR Code"
+                          className="w-32 h-32 object-contain"
+                        />
+                      </div>
+                    ) : (
                     <div className="w-32 h-32 rounded-lg border border-dashed border-white/20 bg-[#060911] flex flex-col items-center justify-center p-2 text-center gap-1.5">
                       <QrCode className="w-6 h-6 text-slate-500" />
                       <span className="text-[10px] text-slate-500 leading-tight">
                         QR Code area
                       </span>
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               </div>
 

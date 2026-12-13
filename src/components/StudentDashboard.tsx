@@ -44,7 +44,7 @@ import type {
   UserProfile,
 } from '../types/academy';
 import { downloadTextFile, formatDateIndia, formatInr } from '../utils/formatters';
-import { getSafeMediaSource } from '../utils/mediaSource';
+import { getSafeHttpsUrl, getSafeMediaSource } from '../utils/mediaSource';
 import { CourseArtwork } from './CourseArtwork';
 import { StudentMessagesPanel } from './StudentMessagesPanel';
 import { TradingJournalPanel } from './TradingJournalPanel';
@@ -262,10 +262,19 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       issuedAt: unknown;
     }
   ) => {
-    const cleanName = bill.studentName.replace(/[<>&"]/g, '');
-    const cleanEmail = bill.studentEmail.replace(/[<>&"]/g, '');
-    const cleanCourse = bill.courseTitle.replace(/[<>&"]/g, '');
-    const cleanDate = formatDateIndia(bill.issuedAt);
+    const escapeXml = (val: string): string =>
+      val
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+    const cleanBillId = escapeXml(bill.billId);
+    const cleanName = escapeXml(bill.studentName);
+    const cleanEmail = escapeXml(bill.studentEmail);
+    const cleanCourse = escapeXml(bill.courseTitle);
+    const cleanDate = escapeXml(formatDateIndia(bill.issuedAt));
+    const cleanReceipt = escapeXml(bill.receiptNumber);
 
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="760" viewBox="0 0 1100 760">
       <rect width="1100" height="760" fill="#060911"/>
@@ -275,7 +284,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       <text x="80" y="205" fill="#94A3B8" font-family="sans-serif" font-size="16">Stage 3 · Direct Mentorship Enrollment Invoice</text>
       <line x1="80" y1="235" x2="1020" y2="235" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
       <text x="80" y="285" fill="#94A3B8" font-family="sans-serif" font-size="15">BILL NUMBER</text>
-      <text x="80" y="315" fill="#FFFFFF" font-family="monospace" font-size="22">${bill.billId}</text>
+      <text x="80" y="315" fill="#FFFFFF" font-family="monospace" font-size="22">${cleanBillId}</text>
       <text x="580" y="285" fill="#94A3B8" font-family="sans-serif" font-size="15">ISSUED DATE</text>
       <text x="580" y="315" fill="#FFFFFF" font-family="sans-serif" font-size="22">${cleanDate}</text>
       <text x="80" y="375" fill="#94A3B8" font-family="sans-serif" font-size="15">BILLED TO</text>
@@ -287,7 +296,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       <text x="110" y="555" fill="#FFFFFF" font-family="sans-serif" font-size="22" font-weight="600">${cleanCourse} — Stage 3</text>
       <text x="760" y="555" fill="#10B981" font-family="monospace" font-size="24" font-weight="700">INR ${bill.amountInr.toLocaleString('en-IN')}</text>
       <text x="80" y="645" fill="#10B981" font-family="sans-serif" font-size="18" font-weight="600">STATUS: PAID &amp; VERIFIED</text>
-      <text x="80" y="675" fill="#64748B" font-family="sans-serif" font-size="14">Receipt Ref: ${bill.receiptNumber} · Contact: ${CONTACT_EMAIL} · ${INSTAGRAM_HANDLE}</text>
+      <text x="80" y="675" fill="#64748B" font-family="sans-serif" font-size="14">Receipt Ref: ${cleanReceipt} · Contact: ${escapeXml(CONTACT_EMAIL)} · ${escapeXml(INSTAGRAM_HANDLE)}</text>
     </svg>`;
     downloadTextFile(`${bill.billId}_mentorship_bill.svg`, svg, 'image/svg+xml;charset=utf-8');
   };
@@ -563,7 +572,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       <a
                         href={INSTAGRAM_URL}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="px-4 py-2.5 border border-white/15 hover:bg-white/5 text-slate-200 text-xs font-medium rounded-lg"
                       >
                         Instagram · {INSTAGRAM_HANDLE}
@@ -608,8 +617,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       activeEnrollment.certificateId ||
                       mentorOrder?.receiptNumber ||
                       `BILL-MENTOR-${user.uid.slice(0, 6).toUpperCase()}`;
-                    const rawWhatsappUrl = (mentorshipSettings.whatsappGroupLink || '').trim();
-                    const hasValidWhatsappUrl = /^https?:\/\//i.test(rawWhatsappUrl);
+                    const safeWhatsappUrl = getSafeHttpsUrl(mentorshipSettings.whatsappGroupLink || '');
                     return (
                       <div className="border border-emerald-500/35 rounded-xl bg-[#0B1222] p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div className="p-4 rounded-lg bg-[#080D1A] border border-white/10 flex flex-col justify-between gap-3">
@@ -654,14 +662,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                               Mentorship WhatsApp Group
                             </div>
                             <p className="text-xs text-slate-300 leading-relaxed">
-                              {hasValidWhatsappUrl
+                              {safeWhatsappUrl
                                 ? 'Private community group link for approved Mentorship batch students.'
                                 : 'WhatsApp Group link space is reserved and will appear here as soon as the admin adds it.'}
                             </p>
                           </div>
-                          {hasValidWhatsappUrl ? (
+                          {safeWhatsappUrl ? (
                             <a
-                              href={rawWhatsappUrl}
+                              href={safeWhatsappUrl}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 self-start"

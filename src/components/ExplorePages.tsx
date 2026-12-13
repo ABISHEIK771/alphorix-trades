@@ -404,7 +404,7 @@ export const StagesExplorePage: React.FC<StagesExplorePageProps> = ({
                   <a
                     href={INSTAGRAM_URL}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-slate-300 hover:text-emerald-400 underline"
                   >
                     {INSTAGRAM_HANDLE}
@@ -574,7 +574,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
                 <a
                   href={INSTAGRAM_URL}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="w-full px-3.5 py-2.5 rounded-lg bg-[#080D1A] border border-white/10 hover:border-emerald-500/40 text-slate-200 flex items-center justify-between gap-2 transition-colors"
                 >
                   <span>Instagram</span>

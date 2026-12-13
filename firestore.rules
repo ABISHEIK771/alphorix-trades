@@ -178,9 +178,10 @@ service cloud.firestore {
         && isValidId(data.courseId)
         && data.courseTitle is string && data.courseTitle.size() >= 2 && data.courseTitle.size() <= 120
         && data.subtotalInr is int && data.subtotalInr >= 0 && data.subtotalInr <= 500000
-        && data.discountInr is int && data.discountInr >= 0 && data.discountInr <= 500000
+        && data.discountInr is int && data.discountInr >= 0 && data.discountInr <= data.subtotalInr
         && data.gstInr is int && data.gstInr >= 0 && data.gstInr <= 100000
         && data.totalInr is int && data.totalInr >= 0 && data.totalInr <= 500000
+        && data.totalInr == data.subtotalInr - data.discountInr + data.gstInr
         && data.couponCode is string && data.couponCode.size() <= 24
         && data.paymentMethod in ['UPI', 'Card', 'NetBanking', 'Wallet']
         && data.paymentGateway in ['razorpay', 'sandbox_hmac', 'manual_upi']
@@ -254,7 +255,7 @@ service cloud.firestore {
         && data.accountNumber is string && data.accountNumber.size() <= 40
         && data.ifscCode is string && data.ifscCode.size() <= 20
         && data.instructions is string && data.instructions.size() <= 500
-        && (!('qrCodeUrl' in data) || (data.qrCodeUrl is string && data.qrCodeUrl.size() <= 300))
+        && (!('qrCodeUrl' in data) || (data.qrCodeUrl is string && data.qrCodeUrl.size() <= 300 && (data.qrCodeUrl == '' || data.qrCodeUrl.matches('^(/uploads/images/|/assets/|https://).*'))))
         && data.updatedAt is timestamp;
     }
 
@@ -267,7 +268,7 @@ service cloud.firestore {
         && data.totalCapacity is int && data.totalCapacity >= 0 && data.totalCapacity <= 10000
         && data.filledSlots is int && data.filledSlots >= 0 && data.filledSlots <= 10000
         && data.manuallyClosed is bool
-        && data.whatsappGroupLink is string && data.whatsappGroupLink.size() <= 300
+        && data.whatsappGroupLink is string && data.whatsappGroupLink.size() <= 300 && (data.whatsappGroupLink == '' || data.whatsappGroupLink.matches('^https://.*'))
         && data.updatedAt is timestamp;
     }
 
@@ -578,7 +579,9 @@ service cloud.firestore {
           && existing().filledSlots < existing().totalCapacity
           && incoming().filledSlots == existing().filledSlots + 1
           && incoming().diff(existing()).affectedKeys().hasOnly(['filledSlots', 'updatedAt'])
+          && (!exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_mentorship')) || get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_mentorship')).data.status == 'revoked')
           && existsAfter(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_mentorship'))
+          && getAfter(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_mentorship')).data.status == 'pending'
         )
       );
       allow delete: if false;

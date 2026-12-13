@@ -827,7 +827,7 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
                   <a
                     href={INSTAGRAM_URL}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="font-mono text-emerald-400 font-semibold hover:underline"
                   >
                     {INSTAGRAM_HANDLE}
@@ -846,7 +846,7 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
                 <a
                   href={INSTAGRAM_URL}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="py-2.5 px-5 border border-emerald-500/40 bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-300 text-xs sm:text-sm font-medium rounded-lg transition-colors inline-flex items-center gap-2"
                 >
                   <span>Instagram</span>

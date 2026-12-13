@@ -3,6 +3,48 @@ export type SafeMediaSource =
   | { kind: 'iframe'; src: string }
   | null;
 
+function isLocalHttpUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  return parsed.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1');
+}
+
+export function getSafeImageUrl(url: string): string | null {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return null;
+
+  if (/^\/(uploads\/images|assets)\/[a-zA-Z0-9._/-]+\.(png|jpe?g|webp)$/i.test(trimmed)) {
+    if (trimmed.includes('..')) return null;
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol === 'https:' || isLocalHttpUrl(parsed)) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function getSafeHttpsUrl(url: string): string | null {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return null;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function getSafeMediaSource(url: string): SafeMediaSource {
   const trimmed = url.trim();
   if (!trimmed) return null;
@@ -14,7 +56,8 @@ export function getSafeMediaSource(url: string): SafeMediaSource {
 
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol !== 'https:' && !isLocalHttpUrl(parsed)) return null;
 
     const host = parsed.hostname.toLowerCase();
     if ((host === 'youtube.com' || host.endsWith('.youtube.com')) && parsed.searchParams.get('v')) {
