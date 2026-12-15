@@ -136,7 +136,7 @@ service cloud.firestore {
         && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 1500
         && data.keyPoints is list && data.keyPoints.size() <= 12
         && (data.keyPoints.size() == 0 || data.keyPoints[0] is string)
-        && data.videoUrl is string && data.videoUrl.size() <= 300
+        && data.videoUrl is string && data.videoUrl.size() <= 1000
         && data.resourceTitle is string && data.resourceTitle.size() <= 120
         && data.resourceContent is string && data.resourceContent.size() <= 8000
         && data.createdAt is timestamp
@@ -274,7 +274,7 @@ service cloud.firestore {
         && data.accountNumber is string && data.accountNumber.size() <= 40
         && data.ifscCode is string && data.ifscCode.size() <= 20
         && data.instructions is string && data.instructions.size() <= 500
-        && (!('qrCodeUrl' in data) || (data.qrCodeUrl is string && data.qrCodeUrl.size() <= 300 && (data.qrCodeUrl == '' || data.qrCodeUrl.matches('^(/uploads/images/|/assets/|https://).*'))))
+        && (!('qrCodeUrl' in data) || (data.qrCodeUrl is string && data.qrCodeUrl.size() <= 1000 && (data.qrCodeUrl == '' || data.qrCodeUrl.matches('^(/uploads/images/|/assets/|https://).*'))))
         && data.updatedAt is timestamp;
     }
 
@@ -297,7 +297,7 @@ service cloud.firestore {
         && isValidId(data.id)
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
         && data.description is string && data.description.size() <= 600
-        && data.videoUrl is string && data.videoUrl.size() >= 1 && data.videoUrl.size() <= 300
+        && data.videoUrl is string && data.videoUrl.size() >= 1 && data.videoUrl.size() <= 1000
         && data.durationLabel is string && data.durationLabel.size() <= 40
         && data.published is bool
         && data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 200

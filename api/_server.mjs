@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import dotenv from "dotenv";
 import express from "express";
+import { handleUpload } from "@vercel/blob/client";
 import nodemailer from "nodemailer";
 
 // emailTemplates.ts
@@ -462,6 +463,7 @@ var GMAIL_APP_PASSWORD = cleanEnvValue(process.env.GMAIL_APP_PASSWORD).replace(/
 var RESEND_API_KEY = cleanEnvValue(process.env.RESEND_API_KEY);
 var RESEND_FROM_EMAIL = cleanEnvValue(process.env.RESEND_FROM_EMAIL) || "alphorix <onboarding@resend.dev>";
 var HAS_RESEND = Boolean(RESEND_API_KEY);
+var BLOB_READ_WRITE_TOKEN = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
 var fallbackHmacSeed = GMAIL_APP_PASSWORD || RESEND_API_KEY || "";
 var HMAC_SECRET = process.env.PAYMENT_HMAC_SECRET && process.env.PAYMENT_HMAC_SECRET.length >= 16 ? process.env.PAYMENT_HMAC_SECRET : fallbackHmacSeed ? crypto.createHmac("sha256", fallbackHmacSeed).update(firebaseConfig.appId || firebaseConfig.projectId).digest("hex") : crypto.randomBytes(32).toString("hex");
 var RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID?.trim() || "";
@@ -1217,6 +1219,80 @@ app.use(
     res.status(404).json({ error: "Uploaded QR image not found." });
   }
 );
+app.get("/api/admin/upload-config", wrapAsyncRoute(async (req, res) => {
+  const authResult = await verifyBearerUser(req);
+  if (!authResult) {
+    res.status(401).json({ error: "Authentication required." });
+    return;
+  }
+  const adminAllowed = await isAdminUser(authResult.decoded, authResult.token);
+  if (!adminAllowed) {
+    res.status(403).json({ error: "Administrator verification required." });
+    return;
+  }
+  if (!enforceRateLimit(adminApiLimiter, `admin:${authResult.decoded.uid}:${getClientIp(req)}`, res)) {
+    return;
+  }
+  res.json({
+    isVercel: IS_VERCEL,
+    hasBlobStorage: Boolean(BLOB_READ_WRITE_TOKEN),
+    maxVideoBytes: MAX_VIDEO_BYTES,
+    maxImageBytes: MAX_IMAGE_BYTES,
+    maxDirectServerBytes: IS_VERCEL ? 4 * 1024 * 1024 : MAX_VIDEO_BYTES
+  });
+}));
+app.post("/api/admin/blob-upload", wrapAsyncRoute(async (req, res) => {
+  const authResult = await verifyBearerUser(req);
+  if (!authResult) {
+    res.status(401).json({ error: "Authentication required to upload media." });
+    return;
+  }
+  const adminAllowed = await isAdminUser(authResult.decoded, authResult.token);
+  if (!adminAllowed) {
+    res.status(403).json({ error: "Administrator verification required to upload media." });
+    return;
+  }
+  if (!enforceRateLimit(adminApiLimiter, `admin:${authResult.decoded.uid}:${getClientIp(req)}`, res)) {
+    return;
+  }
+  if (!BLOB_READ_WRITE_TOKEN) {
+    res.status(503).json({
+      error: "Cloud Blob Storage is not connected yet. Add BLOB_READ_WRITE_TOKEN via Vercel Storage -> Blob."
+    });
+    return;
+  }
+  const body = req.body;
+  if (!body || body.type !== "blob.generate-client-token" || !body.payload?.pathname) {
+    res.status(400).json({ error: "Invalid cloud upload token request." });
+    return;
+  }
+  try {
+    const jsonResponse = await handleUpload({
+      token: BLOB_READ_WRITE_TOKEN,
+      request: req,
+      body,
+      onBeforeGenerateToken: async (pathname) => {
+        const cleanPath = String(pathname || "").trim();
+        const isVideoPath = /^lesson-videos\/vid_[a-zA-Z0-9._-]{3,90}\.(mp4|webm|mov|m4v)$/i.test(cleanPath);
+        const isImagePath = /^qr-images\/qr_[a-zA-Z0-9._-]{3,90}\.(png|jpe?g|webp)$/i.test(cleanPath);
+        if (!isVideoPath && !isImagePath) {
+          throw new Error("Unsupported upload pathname or media format.");
+        }
+        return {
+          allowedContentTypes: isVideoPath ? ["video/mp4", "video/webm", "video/quicktime", "video/x-m4v", "application/octet-stream"] : ["image/png", "image/jpeg", "image/webp"],
+          maximumSizeInBytes: isVideoPath ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES,
+          addRandomSuffix: true,
+          allowOverwrite: false,
+          validUntil: Date.now() + 15 * 60 * 1e3
+        };
+      }
+    });
+    res.json(jsonResponse);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Unable to authorize cloud media upload.";
+    res.status(400).json({ error: message });
+  }
+}));
 app.post("/api/admin/upload-image", wrapAsyncRoute(async (req, res) => {
   const authResult = await verifyBearerUser(req);
   if (!authResult) {

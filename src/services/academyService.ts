@@ -321,7 +321,7 @@ export async function adminSavePaymentSettings(
       accountNumber: settings.accountNumber.trim().slice(0, 40),
       ifscCode: settings.ifscCode.trim().slice(0, 20),
       instructions: settings.instructions.trim().slice(0, 500),
-      qrCodeUrl: (settings.qrCodeUrl || '').trim().slice(0, 300),
+      qrCodeUrl: (settings.qrCodeUrl || '').trim().slice(0, 1000),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -329,12 +329,144 @@ export async function adminSavePaymentSettings(
   }
 }
 
+export interface AdminUploadConfig {
+  isVercel: boolean;
+  hasBlobStorage: boolean;
+  maxVideoBytes: number;
+  maxImageBytes: number;
+  maxDirectServerBytes: number;
+}
+
+export async function fetchAdminUploadConfig(): Promise<AdminUploadConfig> {
+  const fallback: AdminUploadConfig = {
+    isVercel: false,
+    hasBlobStorage: false,
+    maxVideoBytes: 150 * 1024 * 1024,
+    maxImageBytes: 5 * 1024 * 1024,
+    maxDirectServerBytes: 150 * 1024 * 1024,
+  };
+  const currentUser = auth.currentUser;
+  if (!currentUser) return fallback;
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/admin/upload-config', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return fallback;
+    const data = await parseJsonResponseSafely<Partial<AdminUploadConfig>>(
+      res,
+      'Could not read upload settings.'
+    );
+    return {
+      isVercel: Boolean(data?.isVercel),
+      hasBlobStorage: Boolean(data?.hasBlobStorage),
+      maxVideoBytes: Number(data?.maxVideoBytes) || fallback.maxVideoBytes,
+      maxImageBytes: Number(data?.maxImageBytes) || fallback.maxImageBytes,
+      maxDirectServerBytes: Number(data?.maxDirectServerBytes) || fallback.maxDirectServerBytes,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function resolveSafeClientImageExt(file: File): '.png' | '.jpg' | '.webp' | null {
+  const type = (file.type || '').toLowerCase();
+  if (type === 'image/png') return '.png';
+  if (type === 'image/jpeg' || type === 'image/jpg') return '.jpg';
+  if (type === 'image/webp') return '.webp';
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.png')) return '.png';
+  if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return '.jpg';
+  if (name.endsWith('.webp')) return '.webp';
+  return null;
+}
+
+async function verifyClientImageSignature(file: File, ext: '.png' | '.jpg' | '.webp'): Promise<boolean> {
+  const bytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  if (bytes.length < 12) return false;
+  if (ext === '.png') {
+    return (
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    );
+  }
+  if (ext === '.jpg') {
+    return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  const riff = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  const webp = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+  return riff === 'RIFF' && webp === 'WEBP';
+}
+
+function resolveSafeClientVideoExt(file: File): '.mp4' | '.webm' | '.mov' | '.m4v' | null {
+  const type = (file.type || '').toLowerCase();
+  if (type === 'video/mp4') return '.mp4';
+  if (type === 'video/webm') return '.webm';
+  if (type === 'video/quicktime') return '.mov';
+  if (type === 'video/x-m4v') return '.m4v';
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.mp4')) return '.mp4';
+  if (name.endsWith('.webm')) return '.webm';
+  if (name.endsWith('.mov')) return '.mov';
+  if (name.endsWith('.m4v')) return '.m4v';
+  return null;
+}
+
+async function verifyClientVideoSignature(
+  file: File,
+  ext: '.mp4' | '.webm' | '.mov' | '.m4v'
+): Promise<boolean> {
+  const bytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  if (bytes.length < 12) return false;
+  if (ext === '.webm') {
+    return bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+  }
+  const box = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+  return box === 'ftyp' || box === 'moov' || box === 'mdat' || box === 'wide';
+}
+
 export async function uploadPaymentQrImage(file: File): Promise<string> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
     throw new Error('Please sign in with your administrator account before uploading a QR image.');
   }
+  const ext = resolveSafeClientImageExt(file);
+  if (!ext) {
+    throw new Error('Unsupported image format. Upload a PNG, JPG, or WebP QR code image.');
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error('QR image exceeds the 5 MB upload limit.');
+  }
+  const validSig = await verifyClientImageSignature(file, ext);
+  if (!validSig) {
+    throw new Error('Invalid image file signature. Only PNG, JPG, or WebP files are accepted.');
+  }
+
   const idToken = await currentUser.getIdToken();
+  const uploadConfig = await fetchAdminUploadConfig();
+
+  if (uploadConfig.hasBlobStorage) {
+    const { upload } = await import('@vercel/blob/client');
+    const cleanSlug = file.name
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^\w\-]/g, '_')
+      .slice(0, 48) || 'payment_qr';
+    const blobPath = `qr-images/qr_${Date.now()}_${cleanSlug}${ext}`;
+    const result = await upload(blobPath, file, {
+      access: 'public',
+      handleUploadUrl: '/api/admin/blob-upload',
+      headers: { Authorization: `Bearer ${idToken}` },
+      contentType: file.type || (ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg'),
+    });
+    return result.url;
+  }
+
   const res = await fetch('/api/admin/upload-image', {
     method: 'POST',
     headers: {
@@ -858,7 +990,7 @@ export async function adminSaveLesson(courseId: string, lesson: Lesson, isNew: b
         durationMinutes: safeDurationMinutes,
         summary: cleanSummary,
         keyPoints: (lesson.keyPoints || []).slice(0, 12),
-        videoUrl: lesson.videoUrl.trim().slice(0, 300),
+        videoUrl: lesson.videoUrl.trim().slice(0, 1000),
         resourceTitle: lesson.resourceTitle.trim().slice(0, 120),
         resourceContent: lesson.resourceContent.slice(0, 8000),
         createdAt: serverTimestamp(),
@@ -872,7 +1004,7 @@ export async function adminSaveLesson(courseId: string, lesson: Lesson, isNew: b
         durationMinutes: safeDurationMinutes,
         summary: cleanSummary,
         keyPoints: (lesson.keyPoints || []).slice(0, 12),
-        videoUrl: lesson.videoUrl.trim().slice(0, 300),
+        videoUrl: lesson.videoUrl.trim().slice(0, 1000),
         resourceTitle: lesson.resourceTitle.trim().slice(0, 120),
         resourceContent: lesson.resourceContent.slice(0, 8000),
         updatedAt: serverTimestamp(),
@@ -901,7 +1033,50 @@ export async function uploadLessonVideo(
   if (!currentUser) {
     throw new Error('Please sign in with your administrator account before uploading videos.');
   }
+  const ext = resolveSafeClientVideoExt(file);
+  if (!ext) {
+    throw new Error('Unsupported video format. Please upload an MP4, WebM, MOV, or M4V video.');
+  }
+  if (file.size > 150 * 1024 * 1024) {
+    throw new Error('Video file exceeds the 150 MB upload limit.');
+  }
+  const validSig = await verifyClientVideoSignature(file, ext);
+  if (!validSig) {
+    throw new Error('Invalid video file signature. Only genuine MP4, WebM, MOV, or M4V files are accepted.');
+  }
+
   const idToken = await currentUser.getIdToken();
+  const uploadConfig = await fetchAdminUploadConfig();
+
+  // Preferred persistent cloud upload (bypasses Vercel's 4.5 MB serverless limit via direct multipart upload)
+  if (uploadConfig.hasBlobStorage) {
+    const { upload } = await import('@vercel/blob/client');
+    const cleanSlug = file.name
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^\w\-]/g, '_')
+      .slice(0, 48) || 'lesson_video';
+    const blobPath = `lesson-videos/vid_${Date.now()}_${cleanSlug}${ext}`;
+    const blobResult = await upload(blobPath, file, {
+      access: 'public',
+      handleUploadUrl: '/api/admin/blob-upload',
+      headers: { Authorization: `Bearer ${idToken}` },
+      contentType: file.type || (ext === '.webm' ? 'video/webm' : ext === '.mov' ? 'video/quicktime' : 'video/mp4'),
+      multipart: file.size > 4 * 1024 * 1024,
+      onUploadProgress: (progressEvent) => {
+        if (onProgress) {
+          onProgress(Math.min(100, Math.round(progressEvent.percentage || 0)));
+        }
+      },
+    });
+    if (onProgress) onProgress(100);
+    return blobResult.url;
+  }
+
+  if (uploadConfig.isVercel && file.size > uploadConfig.maxDirectServerBytes) {
+    throw new Error(
+      'Direct uploads over 4 MB on Vercel require Vercel Blob Storage. Connect Vercel Storage -> Blob (free 1 GB tier) and redeploy for 150 MB direct uploads, or switch to "Hosted Video Link" to attach a Google Drive / YouTube Unlisted / MP4 URL now.'
+    );
+  }
 
   return await new Promise<string>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -918,7 +1093,11 @@ export async function uploadLessonVideo(
 
     xhr.onload = () => {
       if (xhr.status === 413) {
-        reject(new Error('Video exceeds the hosting upload size limit (150 MB locally, 4.5 MB on Vercel serverless).'));
+        reject(
+          new Error(
+            'Upload rejected at 4.5 MB hosting gateway limit. Enable Vercel Blob Storage for 150 MB direct uploads, or switch to "Hosted Video Link".'
+          )
+        );
         return;
       }
       try {
@@ -1408,7 +1587,7 @@ export async function adminSaveFreeVideo(video: FreeVideo, isNew: boolean): Prom
         id: video.id,
         title: video.title.trim().slice(0, 140),
         description: video.description.trim().slice(0, 600),
-        videoUrl: video.videoUrl.trim().slice(0, 300),
+        videoUrl: video.videoUrl.trim().slice(0, 1000),
         durationLabel: video.durationLabel.trim().slice(0, 40),
         published: Boolean(video.published),
         orderIndex: Math.max(0, Math.min(200, Math.round(video.orderIndex))),
@@ -1419,7 +1598,7 @@ export async function adminSaveFreeVideo(video: FreeVideo, isNew: boolean): Prom
       await updateDoc(ref, {
         title: video.title.trim().slice(0, 140),
         description: video.description.trim().slice(0, 600),
-        videoUrl: video.videoUrl.trim().slice(0, 300),
+        videoUrl: video.videoUrl.trim().slice(0, 1000),
         durationLabel: video.durationLabel.trim().slice(0, 40),
         published: Boolean(video.published),
         orderIndex: Math.max(0, Math.min(200, Math.round(video.orderIndex))),

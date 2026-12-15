@@ -94,7 +94,7 @@
         "durationMinutes": { "type": "integer" },
         "summary": { "type": "string", "minLength": 10, "maxLength": 1500 },
         "keyPoints": { "type": "array" },
-        "videoUrl": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "videoUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
         "resourceTitle": { "type": "string", "minLength": 0, "maxLength": 120 },
         "resourceContent": { "type": "string", "minLength": 0, "maxLength": 8000 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -260,7 +260,7 @@
         "accountNumber": { "type": "string", "minLength": 0, "maxLength": 40 },
         "ifscCode": { "type": "string", "minLength": 0, "maxLength": 20 },
         "instructions": { "type": "string", "minLength": 0, "maxLength": 500 },
-        "qrCodeUrl": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "qrCodeUrl": { "type": "string", "minLength": 0, "maxLength": 1000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "payeeName", "upiId", "bankName", "accountNumber", "ifscCode", "instructions", "updatedAt"]
@@ -289,7 +289,7 @@
         "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 2, "maxLength": 140 },
         "description": { "type": "string", "minLength": 0, "maxLength": 600 },
-        "videoUrl": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "videoUrl": { "type": "string", "minLength": 1, "maxLength": 1000 },
         "durationLabel": { "type": "string", "minLength": 0, "maxLength": 40 },
         "published": { "type": "boolean" },
         "orderIndex": { "type": "integer" },

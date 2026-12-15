@@ -56,8 +56,10 @@ import {
   adminSyncBaselineCatalog,
   adminUpdatePaymentDecision,
   type AdminEmailDiagnostics,
+  type AdminUploadConfig,
   fetchAdminDevices,
   fetchAdminEmailDiagnostics,
+  fetchAdminUploadConfig,
   fetchCourseLessons,
   fetchFreeVideos,
   fetchMentorshipSettings,
@@ -94,7 +96,11 @@ import {
   maskUtr,
   sanitizeId,
 } from '../utils/formatters';
-import { getSafeHttpsUrl, getSafeImageUrl } from '../utils/mediaSource';
+import {
+  getSafeHttpsUrl,
+  getSafeImageUrl,
+  isSupportedVideoInputUrl,
+} from '../utils/mediaSource';
 
 type AdminTab = 'analytics' | 'courses' | 'lessons' | 'students' | 'payments' | 'leads';
 
@@ -142,10 +148,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newLessonDuration, setNewLessonDuration] = React.useState(30);
   const [newLessonSummary, setNewLessonSummary] = React.useState('');
   const [newLessonVideo, setNewLessonVideo] = React.useState('');
+  const [lessonVideoInputMode, setLessonVideoInputMode] = React.useState<'file' | 'link'>('file');
   const [videoUploading, setVideoUploading] = React.useState(false);
   const [videoUploadProgress, setVideoUploadProgress] = React.useState<number | null>(null);
   const [lessonStatusMessage, setLessonStatusMessage] = React.useState('');
   const [lessonError, setLessonError] = React.useState('');
+  const [uploadConfig, setUploadConfig] = React.useState<AdminUploadConfig | null>(null);
 
   // Payment Settings & Approval Queue State
   const [paymentSettings, setPaymentSettings] = React.useState<PaymentSettings>(
@@ -167,6 +175,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [freeVideoDesc, setFreeVideoDesc] = React.useState('');
   const [freeVideoDuration, setFreeVideoDuration] = React.useState('10 min');
   const [freeVideoUrl, setFreeVideoUrl] = React.useState('');
+  const [freeVideoInputMode, setFreeVideoInputMode] = React.useState<'file' | 'link'>('file');
   const [freeVideoPublished, setFreeVideoPublished] = React.useState(true);
   const [freeVideoUploading, setFreeVideoUploading] = React.useState(false);
   const [freeVideoUploadPct, setFreeVideoUploadPct] = React.useState<number | null>(null);
@@ -243,6 +252,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         mailDiag,
         fvList,
         devList,
+        upCfg,
       ] = await Promise.all([
         adminFetchAllOrders(),
         adminFetchAllStudents(),
@@ -256,6 +266,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         fetchAdminEmailDiagnostics().catch(() => null),
         fetchFreeVideos(true),
         fetchAdminDevices().catch(() => [] as AdminDevice[]),
+        fetchAdminUploadConfig().catch(() => null),
       ]);
       setOrders(ordList);
       setStudents(stuList);
@@ -268,6 +279,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setEmailStatus(mailStatus);
       setEmailDiagnostics(mailDiag);
       setFreeVideos(fvList);
+      if (upCfg) {
+        setUploadConfig(upCfg);
+      }
       if (devList.length > 0) {
         setAdminDevices(devList);
       }
@@ -462,6 +476,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setNewLessonDuration(30);
     setNewLessonSummary('');
     setNewLessonVideo('');
+    setLessonVideoInputMode('file');
     setVideoUploadProgress(null);
     setLessonError('');
   };
@@ -473,6 +488,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setNewLessonDuration(lesson.durationMinutes);
     setNewLessonSummary(lesson.summary);
     setNewLessonVideo(lesson.videoUrl || '');
+    const isExternalLink =
+      /^https?:\/\//i.test(lesson.videoUrl || '') &&
+      !(lesson.videoUrl || '').includes('blob.vercel-storage.com');
+    setLessonVideoInputMode(isExternalLink ? 'link' : 'file');
     setLessonStatusMessage('');
     setLessonError('');
     setVideoUploadProgress(null);
@@ -513,11 +532,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
     const trimmedVideo = newLessonVideo.trim();
     if (!trimmedVideo) {
-      setLessonError('Please upload a lesson video file before publishing.');
+      setLessonError('Please upload a lesson video file or paste a hosted video link before publishing.');
       return;
     }
-    if (!trimmedVideo.startsWith('/uploads/videos/') && !/^https?:\/\//i.test(trimmedVideo)) {
-      setLessonError('Please upload a valid .mp4, .webm, or .mov video file.');
+    if (!isSupportedVideoInputUrl(trimmedVideo)) {
+      setLessonError('Please upload a valid .mp4/.webm/.mov/.m4v file or paste an https:// video link (Google Drive, YouTube, Vimeo, or MP4).');
       return;
     }
 
@@ -561,6 +580,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setFreeVideoDesc('');
     setFreeVideoDuration('10 min');
     setFreeVideoUrl('');
+    setFreeVideoInputMode('file');
     setFreeVideoPublished(true);
     setFreeVideoUploadPct(null);
     setFreeVideoErr('');
@@ -572,6 +592,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setFreeVideoDesc(vid.description || '');
     setFreeVideoDuration(vid.durationLabel || '10 min');
     setFreeVideoUrl(vid.videoUrl);
+    const isExternalLink =
+      /^https?:\/\//i.test(vid.videoUrl || '') &&
+      !(vid.videoUrl || '').includes('blob.vercel-storage.com');
+    setFreeVideoInputMode(isExternalLink ? 'link' : 'file');
     setFreeVideoPublished(vid.published);
     setFreeVideoMsg('');
     setFreeVideoErr('');
@@ -615,8 +639,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setFreeVideoMsg('');
 
     const trimmedUrl = freeVideoUrl.trim();
-    if (!trimmedUrl.startsWith('/uploads/videos/') && !/^https?:\/\//i.test(trimmedUrl)) {
-      setFreeVideoErr('Please upload a valid .mp4, .webm, or .mov video file.');
+    if (!isSupportedVideoInputUrl(trimmedUrl)) {
+      setFreeVideoErr('Please upload a valid .mp4/.webm/.mov/.m4v file or paste an https:// video link.');
       return;
     }
 
@@ -1557,24 +1581,90 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
 
-                  <div className="space-y-2 p-3.5 rounded-lg bg-[#080D1A] border border-white/10">
-                    <div className="flex items-center justify-between gap-3">
+                  <div className="space-y-3 p-3.5 rounded-lg bg-[#080D1A] border border-white/10">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
                         <Video className="w-3.5 h-3.5 text-emerald-400" />
-                        Upload Video (.mp4 / .webm / .mov)
+                        Video Source (.mp4 / .webm / .mov or Link)
                       </label>
-                      <label className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-md cursor-pointer inline-flex items-center gap-1.5 shrink-0">
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>{freeVideoUploading ? 'Uploading...' : 'Upload Video'}</span>
-                        <input
-                          type="file"
-                          accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v"
-                          disabled={freeVideoUploading}
-                          onChange={handleFreeVideoFileChange}
-                          className="sr-only"
-                        />
-                      </label>
+                      <div className="inline-flex rounded-md border border-white/15 bg-[#060911] p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setFreeVideoInputMode('file')}
+                          className={`px-2.5 py-1 rounded ${
+                            freeVideoInputMode === 'file'
+                              ? 'bg-emerald-600 text-white font-medium'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          Upload File
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFreeVideoInputMode('link')}
+                          className={`px-2.5 py-1 rounded ${
+                            freeVideoInputMode === 'link'
+                              ? 'bg-emerald-600 text-white font-medium'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          Hosted Link
+                        </button>
+                      </div>
                     </div>
+
+                    {freeVideoInputMode === 'file' ? (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-400">
+                            {uploadConfig?.hasBlobStorage
+                              ? 'Cloud Blob Storage connected (up to 150 MB direct upload)'
+                              : uploadConfig?.isVercel
+                                ? 'On Vercel: connect Blob Storage for 150 MB uploads (4 MB limit without Blob)'
+                                : 'Upload a video file from your device (up to 150 MB)'}
+                          </span>
+                          <label className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-md cursor-pointer inline-flex items-center gap-1.5 shrink-0">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{freeVideoUploading ? 'Uploading...' : 'Upload Video'}</span>
+                            <input
+                              type="file"
+                              accept="video/mp4,video/webm,video/quicktime,video/x-m4v,.mp4,.webm,.mov,.m4v"
+                              disabled={freeVideoUploading}
+                              onChange={handleFreeVideoFileChange}
+                              className="sr-only"
+                            />
+                          </label>
+                        </div>
+
+                        {uploadConfig?.isVercel && !uploadConfig?.hasBlobStorage && (
+                          <div className="p-2.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 leading-relaxed">
+                            Large videos (&gt;4 MB) need Vercel Blob connected: in Vercel Dashboard open{' '}
+                            <span className="font-mono text-white">Storage -&gt; Create Blob Store -&gt; Connect &amp; Redeploy</span>, or switch to{' '}
+                            <button
+                              type="button"
+                              onClick={() => setFreeVideoInputMode('link')}
+                              className="underline text-emerald-300 hover:text-emerald-200"
+                            >
+                              Hosted Link
+                            </button>{' '}
+                            (Google Drive / YouTube Unlisted / MP4 URL).
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <input
+                          type="url"
+                          value={freeVideoUrl}
+                          onChange={(e) => setFreeVideoUrl(e.target.value)}
+                          placeholder="https://drive.google.com/file/d/... or YouTube / Vimeo / .mp4 URL"
+                          className="w-full px-3 py-2 bg-[#060911] border border-white/15 rounded-lg text-xs text-white font-mono"
+                        />
+                        <p className="text-[11px] text-slate-400">
+                          Supports Google Drive video share links, unlisted YouTube links, Vimeo links, or direct HTTPS .mp4 files.
+                        </p>
+                      </div>
+                    )}
 
                     {freeVideoUploading && freeVideoUploadPct !== null && (
                       <div className="space-y-1">
@@ -1591,11 +1681,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between gap-2 text-xs pt-1">
-                      <span className={freeVideoUrl ? 'text-emerald-400 font-medium' : 'text-slate-400'}>
-                        {freeVideoUrl
-                          ? 'Uploaded video ready for website display'
-                          : 'No video file uploaded yet (up to 150 MB)'}
+                    <div className="flex items-center justify-between gap-2 text-xs pt-0.5">
+                      <span className={freeVideoUrl && isSupportedVideoInputUrl(freeVideoUrl) ? 'text-emerald-400 font-medium' : 'text-slate-400'}>
+                        {freeVideoUrl && isSupportedVideoInputUrl(freeVideoUrl)
+                          ? 'Video attached and ready for website display'
+                          : 'No video attached yet'}
                       </span>
                       {freeVideoUrl && (
                         <button
@@ -1804,30 +1894,96 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   />
                 </div>
 
-                {/* Direct Video File Upload Only (No URL Box) */}
-                <div className="space-y-2.5 p-3.5 rounded-lg bg-[#080D1A] border border-white/10">
-                  <div className="flex items-center justify-between gap-3">
+                {/* Direct Video File Upload or Hosted Video Link */}
+                <div className="space-y-3 p-3.5 rounded-lg bg-[#080D1A] border border-white/10">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
                       <Video className="w-3.5 h-3.5 text-emerald-400" />
-                      Lesson Video (.mp4 / .webm / .mov)
+                      Lesson Video (.mp4 / .webm / .mov or Link)
                     </label>
-                    <label className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-md cursor-pointer inline-flex items-center gap-1.5 shrink-0">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{videoUploading ? 'Uploading...' : 'Upload Video File'}</span>
-                      <input
-                        type="file"
-                        accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v"
-                        disabled={videoUploading}
-                        onChange={handleVideoFileChange}
-                        className="sr-only"
-                      />
-                    </label>
+                    <div className="inline-flex rounded-md border border-white/15 bg-[#060911] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setLessonVideoInputMode('file')}
+                        className={`px-2.5 py-1 rounded ${
+                          lessonVideoInputMode === 'file'
+                            ? 'bg-emerald-600 text-white font-medium'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Upload File
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLessonVideoInputMode('link')}
+                        className={`px-2.5 py-1 rounded ${
+                          lessonVideoInputMode === 'link'
+                            ? 'bg-emerald-600 text-white font-medium'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Hosted Link
+                      </button>
+                    </div>
                   </div>
+
+                  {lessonVideoInputMode === 'file' ? (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-400">
+                          {uploadConfig?.hasBlobStorage
+                            ? 'Cloud Blob Storage connected (up to 150 MB direct upload)'
+                            : uploadConfig?.isVercel
+                              ? 'On Vercel: connect Blob Storage for 150 MB uploads (4 MB limit without Blob)'
+                              : 'Upload a video file from your device (up to 150 MB)'}
+                        </span>
+                        <label className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-md cursor-pointer inline-flex items-center gap-1.5 shrink-0">
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{videoUploading ? 'Uploading...' : 'Upload Video File'}</span>
+                          <input
+                            type="file"
+                            accept="video/mp4,video/webm,video/quicktime,video/x-m4v,.mp4,.webm,.mov,.m4v"
+                            disabled={videoUploading}
+                            onChange={handleVideoFileChange}
+                            className="sr-only"
+                          />
+                        </label>
+                      </div>
+
+                      {uploadConfig?.isVercel && !uploadConfig?.hasBlobStorage && (
+                        <div className="p-2.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 leading-relaxed">
+                          Videos over 4 MB on Vercel need Blob Storage: open Vercel Dashboard -&gt;{' '}
+                          <span className="font-mono text-white">Storage -&gt; Create Blob Store -&gt; Connect &amp; Redeploy</span>, or switch to{' '}
+                          <button
+                            type="button"
+                            onClick={() => setLessonVideoInputMode('link')}
+                            className="underline text-emerald-300 hover:text-emerald-200"
+                          >
+                            Hosted Link
+                          </button>{' '}
+                          to paste a Google Drive / YouTube Unlisted / MP4 URL right away.
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <input
+                        type="url"
+                        value={newLessonVideo}
+                        onChange={(e) => setNewLessonVideo(e.target.value)}
+                        placeholder="https://drive.google.com/file/d/... or YouTube / Vimeo / .mp4 URL"
+                        className="w-full px-3 py-2 bg-[#060911] border border-white/15 rounded-lg text-xs text-white font-mono"
+                      />
+                      <p className="text-[11px] text-slate-400">
+                        Supports Google Drive video share links, unlisted YouTube links, Vimeo links, or direct HTTPS .mp4 files.
+                      </p>
+                    </div>
+                  )}
 
                   {videoUploading && videoUploadProgress !== null && (
                     <div className="space-y-1">
                       <div className="flex justify-between text-[11px] text-slate-400 font-mono tabular-nums">
-                        <span>Uploading video to server...</span>
+                        <span>Uploading video...</span>
                         <span>{videoUploadProgress}%</span>
                       </div>
                       <div className="w-full h-1.5 bg-[#060911] rounded-full overflow-hidden">
@@ -1840,10 +1996,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   )}
 
                   <div className="flex items-center justify-between gap-2 text-xs pt-0.5">
-                    <span className={newLessonVideo ? 'text-emerald-400 font-medium' : 'text-slate-400'}>
-                      {newLessonVideo
-                        ? 'Uploaded video attached and ready to display'
-                        : 'Upload a video file from your device (up to 150 MB)'}
+                    <span className={newLessonVideo && isSupportedVideoInputUrl(newLessonVideo) ? 'text-emerald-400 font-medium' : 'text-slate-400'}>
+                      {newLessonVideo && isSupportedVideoInputUrl(newLessonVideo)
+                        ? 'Video attached and ready to publish'
+                        : 'No video attached yet'}
                     </span>
                     {newLessonVideo && (
                       <button
