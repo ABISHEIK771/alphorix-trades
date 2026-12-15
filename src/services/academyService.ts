@@ -332,6 +332,7 @@ export async function adminSavePaymentSettings(
 export interface AdminUploadConfig {
   isVercel: boolean;
   hasBlobStorage: boolean;
+  blobMode: 'presigned_oidc' | 'client_token' | 'none';
   maxVideoBytes: number;
   maxImageBytes: number;
   maxDirectServerBytes: number;
@@ -341,6 +342,7 @@ export async function fetchAdminUploadConfig(): Promise<AdminUploadConfig> {
   const fallback: AdminUploadConfig = {
     isVercel: false,
     hasBlobStorage: false,
+    blobMode: 'none',
     maxVideoBytes: 150 * 1024 * 1024,
     maxImageBytes: 5 * 1024 * 1024,
     maxDirectServerBytes: 150 * 1024 * 1024,
@@ -360,6 +362,12 @@ export async function fetchAdminUploadConfig(): Promise<AdminUploadConfig> {
     return {
       isVercel: Boolean(data?.isVercel),
       hasBlobStorage: Boolean(data?.hasBlobStorage),
+      blobMode:
+        data?.blobMode === 'presigned_oidc' || data?.blobMode === 'client_token'
+          ? data.blobMode
+          : data?.hasBlobStorage
+            ? 'client_token'
+            : 'none',
       maxVideoBytes: Number(data?.maxVideoBytes) || fallback.maxVideoBytes,
       maxImageBytes: Number(data?.maxImageBytes) || fallback.maxImageBytes,
       maxDirectServerBytes: Number(data?.maxDirectServerBytes) || fallback.maxDirectServerBytes,
@@ -452,13 +460,14 @@ export async function uploadPaymentQrImage(file: File): Promise<string> {
   const uploadConfig = await fetchAdminUploadConfig();
 
   if (uploadConfig.hasBlobStorage) {
-    const { upload } = await import('@vercel/blob/client');
+    const { upload, uploadPresigned } = await import('@vercel/blob/client');
     const cleanSlug = file.name
       .replace(/\.[^.]+$/, '')
       .replace(/[^\w\-]/g, '_')
       .slice(0, 48) || 'payment_qr';
     const blobPath = `qr-images/qr_${Date.now()}_${cleanSlug}${ext}`;
-    const result = await upload(blobPath, file, {
+    const uploader = uploadConfig.blobMode === 'presigned_oidc' ? uploadPresigned : upload;
+    const result = await uploader(blobPath, file, {
       access: 'public',
       handleUploadUrl: '/api/admin/blob-upload',
       headers: { Authorization: `Bearer ${idToken}` },
@@ -1050,13 +1059,14 @@ export async function uploadLessonVideo(
 
   // Preferred persistent cloud upload (bypasses Vercel's 4.5 MB serverless limit via direct multipart upload)
   if (uploadConfig.hasBlobStorage) {
-    const { upload } = await import('@vercel/blob/client');
+    const { upload, uploadPresigned } = await import('@vercel/blob/client');
     const cleanSlug = file.name
       .replace(/\.[^.]+$/, '')
       .replace(/[^\w\-]/g, '_')
       .slice(0, 48) || 'lesson_video';
     const blobPath = `lesson-videos/vid_${Date.now()}_${cleanSlug}${ext}`;
-    const blobResult = await upload(blobPath, file, {
+    const uploader = uploadConfig.blobMode === 'presigned_oidc' ? uploadPresigned : upload;
+    const blobResult = await uploader(blobPath, file, {
       access: 'public',
       handleUploadUrl: '/api/admin/blob-upload',
       headers: { Authorization: `Bearer ${idToken}` },

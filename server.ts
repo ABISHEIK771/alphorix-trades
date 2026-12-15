@@ -4,7 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
-import { handleUpload, type HandleUploadBody } from '@vercel/blob/client';
+import { issueSignedToken } from '@vercel/blob';
+import {
+  handleUpload,
+  handleUploadPresigned,
+  type HandleUploadBody,
+  type HandleUploadPresignedBody,
+} from '@vercel/blob/client';
 import nodemailer, { type Transporter } from 'nodemailer';
 import {
   buildAdminDecisionEmail,
@@ -184,6 +190,9 @@ const RESEND_API_KEY = cleanEnvValue(process.env.RESEND_API_KEY);
 const RESEND_FROM_EMAIL = cleanEnvValue(process.env.RESEND_FROM_EMAIL) || 'alphorix <onboarding@resend.dev>';
 const HAS_RESEND = Boolean(RESEND_API_KEY);
 const BLOB_READ_WRITE_TOKEN = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+const BLOB_STORE_ID = cleanEnvValue(process.env.BLOB_STORE_ID);
+const BLOB_WEBHOOK_PUBLIC_KEY = cleanEnvValue(process.env.BLOB_WEBHOOK_PUBLIC_KEY);
+const HAS_BLOB_STORAGE = Boolean(BLOB_READ_WRITE_TOKEN || BLOB_STORE_ID);
 const fallbackHmacSeed = GMAIL_APP_PASSWORD || RESEND_API_KEY || '';
 const HMAC_SECRET =
   process.env.PAYMENT_HMAC_SECRET && process.env.PAYMENT_HMAC_SECRET.length >= 16
@@ -1173,9 +1182,16 @@ app.get('/api/admin/upload-config', wrapAsyncRoute(async (req, res) => {
     return;
   }
 
+  const blobMode = BLOB_STORE_ID
+    ? 'presigned_oidc'
+    : BLOB_READ_WRITE_TOKEN
+      ? 'client_token'
+      : 'none';
+
   res.json({
     isVercel: IS_VERCEL,
-    hasBlobStorage: Boolean(BLOB_READ_WRITE_TOKEN),
+    hasBlobStorage: HAS_BLOB_STORAGE,
+    blobMode,
     maxVideoBytes: MAX_VIDEO_BYTES,
     maxImageBytes: MAX_IMAGE_BYTES,
     maxDirectServerBytes: IS_VERCEL ? 4 * 1024 * 1024 : MAX_VIDEO_BYTES,
@@ -1198,45 +1214,107 @@ app.post('/api/admin/blob-upload', wrapAsyncRoute(async (req, res) => {
     return;
   }
 
-  if (!BLOB_READ_WRITE_TOKEN) {
+  if (!HAS_BLOB_STORAGE) {
     res.status(503).json({
-      error: 'Cloud Blob Storage is not connected yet. Add BLOB_READ_WRITE_TOKEN via Vercel Storage -> Blob.',
+      error: 'Cloud Blob Storage is not connected yet. Connect a Vercel Blob Store first.',
     });
     return;
   }
 
-  const body = req.body as HandleUploadBody | undefined;
-  if (!body || body.type !== 'blob.generate-client-token' || !body.payload?.pathname) {
+  const rawBody = req.body as (HandleUploadBody | HandleUploadPresignedBody) | undefined;
+  if (
+    !rawBody ||
+    (rawBody.type !== 'blob.generate-presigned-url' && rawBody.type !== 'blob.generate-client-token') ||
+    !rawBody.payload?.pathname
+  ) {
     res.status(400).json({ error: 'Invalid cloud upload token request.' });
     return;
   }
 
+  const validateBlobPath = (pathname: string) => {
+    const cleanPath = String(pathname || '').trim();
+    const isVideoPath = /^lesson-videos\/vid_[a-zA-Z0-9._-]{3,90}\.(mp4|webm|mov|m4v)$/i.test(cleanPath);
+    const isImagePath = /^qr-images\/qr_[a-zA-Z0-9._-]{3,90}\.(png|jpe?g|webp)$/i.test(cleanPath);
+    if (!isVideoPath && !isImagePath) {
+      throw new Error('Unsupported upload pathname or media format.');
+    }
+    return {
+      cleanPath,
+      allowedContentTypes: isVideoPath
+        ? ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'application/octet-stream']
+        : ['image/png', 'image/jpeg', 'image/webp'],
+      maximumSizeInBytes: isVideoPath ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES,
+    };
+  };
+
   try {
-    const jsonResponse = await handleUpload({
-      token: BLOB_READ_WRITE_TOKEN,
-      request: req,
-      body,
-      onBeforeGenerateToken: async (pathname) => {
-        const cleanPath = String(pathname || '').trim();
-        const isVideoPath = /^lesson-videos\/vid_[a-zA-Z0-9._-]{3,90}\.(mp4|webm|mov|m4v)$/i.test(cleanPath);
-        const isImagePath = /^qr-images\/qr_[a-zA-Z0-9._-]{3,90}\.(png|jpe?g|webp)$/i.test(cleanPath);
+    if (rawBody.type === 'blob.generate-presigned-url') {
+      const headerOidcRaw = req.headers['x-vercel-oidc-token'];
+      const headerOidc =
+        typeof headerOidcRaw === 'string' && headerOidcRaw.trim()
+          ? headerOidcRaw.trim()
+          : undefined;
+      const envOidc = cleanEnvValue(process.env.VERCEL_OIDC_TOKEN) || undefined;
+      const oidcToken = headerOidc || envOidc;
 
-        if (!isVideoPath && !isImagePath) {
-          throw new Error('Unsupported upload pathname or media format.');
-        }
+      const jsonResponse = await handleUploadPresigned({
+        request: req,
+        body: rawBody,
+        webhookPublicKey: BLOB_WEBHOOK_PUBLIC_KEY || 'presign_token_issuance_only',
+        getSignedToken: async (pathname) => {
+          const validated = validateBlobPath(pathname);
+          const validUntil = Date.now() + 15 * 60 * 1000;
+          const signedToken = await issueSignedToken({
+            pathname: validated.cleanPath,
+            operations: ['put'],
+            validUntil,
+            allowedContentTypes: validated.allowedContentTypes,
+            maximumSizeInBytes: validated.maximumSizeInBytes,
+            ...(BLOB_STORE_ID ? { storeId: BLOB_STORE_ID } : {}),
+            ...(oidcToken ? { oidcToken } : {}),
+            ...(!oidcToken && BLOB_READ_WRITE_TOKEN ? { token: BLOB_READ_WRITE_TOKEN } : {}),
+          });
+          return {
+            token: signedToken,
+            urlOptions: {
+              validUntil,
+              allowedContentTypes: validated.allowedContentTypes,
+              maximumSizeInBytes: validated.maximumSizeInBytes,
+              addRandomSuffix: true,
+              allowOverwrite: false,
+            },
+          };
+        },
+      });
+      res.json(jsonResponse);
+      return;
+    }
 
-        return {
-          allowedContentTypes: isVideoPath
-            ? ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'application/octet-stream']
-            : ['image/png', 'image/jpeg', 'image/webp'],
-          maximumSizeInBytes: isVideoPath ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES,
-          addRandomSuffix: true,
-          allowOverwrite: false,
-          validUntil: Date.now() + 15 * 60 * 1000,
-        };
-      },
-    });
-    res.json(jsonResponse);
+    if (rawBody.type === 'blob.generate-client-token') {
+      if (!BLOB_READ_WRITE_TOKEN) {
+        res.status(400).json({ error: 'Use presigned OIDC upload for this store.' });
+        return;
+      }
+      const jsonResponse = await handleUpload({
+        token: BLOB_READ_WRITE_TOKEN,
+        request: req,
+        body: rawBody,
+        onBeforeGenerateToken: async (pathname) => {
+          const validated = validateBlobPath(pathname);
+          return {
+            allowedContentTypes: validated.allowedContentTypes,
+            maximumSizeInBytes: validated.maximumSizeInBytes,
+            addRandomSuffix: true,
+            allowOverwrite: false,
+            validUntil: Date.now() + 15 * 60 * 1000,
+          };
+        },
+      });
+      res.json(jsonResponse);
+      return;
+    }
+
+    res.status(400).json({ error: 'Unsupported upload event type.' });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unable to authorize cloud media upload.';
     res.status(400).json({ error: message });
