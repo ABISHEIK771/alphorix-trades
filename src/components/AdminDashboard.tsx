@@ -29,6 +29,7 @@ import { MAX_ADMIN_DEVICES } from '../firebase';
 import {
   DEFAULT_MENTORSHIP_SETTINGS,
   DEFAULT_PAYMENT_SETTINGS,
+  STARTER_COMPLETE_BUNDLE_COURSE,
 } from '../data/catalogBaseline';
 import {
   adminDeleteCoupon,
@@ -365,6 +366,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const rejectedOrdersAll = orders.filter((o) => o.status === 'rejected');
   const paidOrders = orders.filter((o) => o.status === 'paid');
   const totalRevenueInr = paidOrders.reduce((sum, o) => sum + (o.totalInr || 0), 0);
+  const comboOrders = paidOrders.filter(
+    (o) => o.courseId === STARTER_COMPLETE_BUNDLE_COURSE.id
+  );
+  const comboRevenueInr = comboOrders.reduce((sum, o) => sum + (o.totalInr || 0), 0);
+  const singleStageOrders = paidOrders.filter(
+    (o) => o.courseId !== STARTER_COMPLETE_BUNDLE_COURSE.id
+  );
+  const singleStageRevenueInr = singleStageOrders.reduce(
+    (sum, o) => sum + (o.totalInr || 0),
+    0
+  );
+  const salesPerformanceCourses = React.useMemo(() => {
+    const merged = courses.some((c) => c.id === STARTER_COMPLETE_BUNDLE_COURSE.id)
+      ? courses
+      : [...courses, STARTER_COMPLETE_BUNDLE_COURSE];
+    return [...merged].sort((a, b) => a.priceInr - b.priceInr);
+  }, [courses]);
 
   const normalizedStudentQuery = studentSearch.trim().toLowerCase();
   const filteredStudents = React.useMemo(() => {
@@ -1225,17 +1243,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </h1>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
               <div className="bg-[#0B1222] border border-white/10 rounded-xl p-5 space-y-1">
                 <div className="text-xs text-slate-400">Confirmed Revenue</div>
                 <div className="font-mono text-2xl font-semibold text-emerald-400 tabular-nums">
                   {formatInr(totalRevenueInr)}
+                </div>
+                <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                  Single {formatInr(singleStageRevenueInr)} · Combo {formatInr(comboRevenueInr)}
+                </div>
+              </div>
+              <div className="bg-[#0B1222] border border-emerald-500/35 rounded-xl p-5 space-y-1">
+                <div className="text-xs text-emerald-300">Combo Sales Revenue (₹699)</div>
+                <div className="font-mono text-2xl font-semibold text-emerald-400 tabular-nums">
+                  {formatInr(comboRevenueInr)}
+                </div>
+                <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                  {comboOrders.length} {comboOrders.length === 1 ? 'combo sale' : 'combo sales'}
                 </div>
               </div>
               <div className="bg-[#0B1222] border border-white/10 rounded-xl p-5 space-y-1">
                 <div className="text-xs text-slate-400">Confirmed Enrollments</div>
                 <div className="font-mono text-2xl font-semibold text-white tabular-nums">
                   {paidOrders.length}
+                </div>
+                <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                  {singleStageOrders.length} single · {comboOrders.length} combo
                 </div>
               </div>
               <button
@@ -1257,9 +1290,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
 
             <div className="border border-white/10 rounded-xl bg-[#0B1222] overflow-x-auto">
-              <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
+              <div className="px-5 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-white">Course Sales Performance</h2>
-                <span className="text-xs text-slate-400 font-mono tabular-nums">{courses.length} Courses</span>
+                <span className="text-xs text-slate-400 font-mono tabular-nums">
+                  {salesPerformanceCourses.length} Plans (incl. Combo)
+                </span>
               </div>
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
@@ -1272,13 +1307,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/10">
-                  {courses.map((c) => {
+                  {salesPerformanceCourses.map((c) => {
+                    const isCombo = c.id === STARTER_COMPLETE_BUNDLE_COURSE.id;
                     const cOrders = paidOrders.filter((o) => o.courseId === c.id);
-                    const cRev = cOrders.reduce((sum, o) => sum + o.totalInr, 0);
+                    const cRev = cOrders.reduce((sum, o) => sum + (o.totalInr || 0), 0);
                     return (
-                      <tr key={c.id} className="hover:bg-white/[0.02]">
-                        <td className="py-3 px-4 font-medium text-white">{c.title}</td>
-                        <td className="py-3 px-4 text-slate-400">{c.category}</td>
+                      <tr
+                        key={c.id}
+                        className={
+                          isCombo
+                            ? 'bg-emerald-500/[0.04] hover:bg-emerald-500/[0.07]'
+                            : 'hover:bg-white/[0.02]'
+                        }
+                      >
+                        <td className="py-3 px-4 font-medium text-white">
+                          {c.title}
+                        </td>
+                        <td className={`py-3 px-4 ${isCombo ? 'text-emerald-300 font-mono' : 'text-slate-400'}`}>
+                          {c.category}
+                        </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-200">
                           {formatInr(c.priceInr)}
                         </td>
@@ -1292,6 +1339,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     );
                   })}
                 </tbody>
+                <tfoot className="border-t border-white/15 bg-[#080D1A]">
+                  <tr>
+                    <td colSpan={3} className="py-2.5 px-4 text-slate-400">
+                      Single-Stage Sales Subtotal (Starter / Complete / Mentorship)
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-200">
+                      {singleStageOrders.length}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-200">
+                      {formatInr(singleStageRevenueInr)}
+                    </td>
+                  </tr>
+                  <tr className="border-t border-white/5">
+                    <td colSpan={3} className="py-2.5 px-4 text-emerald-300">
+                      Combo Sales Subtotal (Starter + Complete Course · ₹699)
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-300">
+                      {comboOrders.length}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-400">
+                      {formatInr(comboRevenueInr)}
+                    </td>
+                  </tr>
+                  <tr className="border-t border-white/10 font-semibold">
+                    <td colSpan={3} className="py-3 px-4 text-white">
+                      Total Confirmed Revenue
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-white">
+                      {paidOrders.length}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-400">
+                      {formatInr(totalRevenueInr)}
+                    </td>
+                  </tr>
+                </tfoot>
               </table>
             </div>
           </div>
