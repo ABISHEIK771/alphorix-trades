@@ -6,7 +6,10 @@ import {
   Compass,
   ShieldCheck,
 } from 'lucide-react';
-import { COURSE_STAGE_DETAILS } from '../data/catalogBaseline';
+import {
+  COURSE_STAGE_DETAILS,
+  STARTER_COMPLETE_BUNDLE_COURSE,
+} from '../data/catalogBaseline';
 import type { Course } from '../types/academy';
 import { formatInr } from '../utils/formatters';
 import { TradingSimulatorWidget } from './TradingSimulatorWidget';
@@ -192,6 +195,38 @@ export const TradingSimulationPage: React.FC<TradingSimulationPageProps> = ({
                 </div>
               );
             })}
+          </div>
+
+          <div className="rounded-xl bg-[#0B1222] border border-emerald-500/40 p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="font-mono text-xs text-emerald-400">
+                Combo Offer · Save ₹99
+              </div>
+              <div className="font-display text-lg font-semibold text-white">
+                Starter (₹299) + Complete Course (₹499) Together = ₹699 Only
+              </div>
+              <p className="text-xs text-slate-300">
+                Unlock both beginner foundations and the complete ICT framework together instead of ₹798 separately.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onExploreStage(STARTER_COMPLETE_BUNDLE_COURSE.id)}
+                className="px-4 py-2 rounded-lg border border-white/15 hover:bg-white/5 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
+              >
+                View Combo
+              </button>
+              <button
+                type="button"
+                onClick={() => onStartEnrollment(STARTER_COMPLETE_BUNDLE_COURSE)}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+              >
+                {enrolledCourseIds.has(STARTER_COMPLETE_BUNDLE_COURSE.id)
+                  ? 'Open Combo'
+                  : 'Enroll Combo · ₹699'}
+              </button>
+            </div>
           </div>
         </section>
       </div>

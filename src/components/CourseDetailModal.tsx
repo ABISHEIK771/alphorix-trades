@@ -3,6 +3,7 @@ import { ArrowRight, CheckCircle2, Lock, X } from 'lucide-react';
 import {
   COURSE_STAGE_DETAILS,
   DEFAULT_MENTORSHIP_SETTINGS,
+  STARTER_COMPLETE_BUNDLE_COURSE,
 } from '../data/catalogBaseline';
 import type { Course, MentorshipSettings } from '../types/academy';
 import { formatInr } from '../utils/formatters';
@@ -148,11 +149,23 @@ export const CourseDetailModal: React.FC<CourseDetailModalProps> = ({
                   <span className="font-mono text-3xl font-semibold text-white tabular-nums">
                     {formatInr(course.priceInr)}
                   </span>
+                  {course.originalPriceInr > course.priceInr && (
+                    <span className="font-mono text-sm text-slate-400 line-through tabular-nums">
+                      {formatInr(course.originalPriceInr)}
+                    </span>
+                  )}
+                  {course.originalPriceInr > course.priceInr && (
+                    <span className="font-mono text-xs text-emerald-400">
+                      Save {formatInr(course.originalPriceInr - course.priceInr)}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-400">
                   {isMentorship
                     ? 'Stage 3 access · Official Mentorship Bill & WhatsApp Group'
-                    : 'Single-stage educational access'}
+                    : course.id === STARTER_COMPLETE_BUNDLE_COURSE.id
+                      ? 'Includes Stage 1 Starter (₹299) + Stage 2 Complete Course (₹499) together'
+                      : 'Single-stage educational access'}
                 </p>
               </div>
 
@@ -225,6 +238,17 @@ export const CourseDetailModal: React.FC<CourseDetailModalProps> = ({
                   <ArrowRight className="w-4 h-4" />
                 </button>
               )}
+
+              {(course.id === 'starter' || course.id === 'complete-course') && !isEnrolled && !isPending && (
+                <button
+                  type="button"
+                  onClick={() => onEnroll(STARTER_COMPLETE_BUNDLE_COURSE)}
+                  className="w-full py-2.5 px-4 border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 text-xs font-medium rounded-lg transition-colors"
+                >
+                  Combo Offer: Buy Starter + Complete Course for ₹699 Only (Save ₹99)
+                </button>
+              )}
+
               <p className="text-[11px] text-slate-500 leading-relaxed">
                 Educational curriculum only. Trading involves market risk; alphorix does not promise profits.
               </p>

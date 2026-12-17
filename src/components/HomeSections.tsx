@@ -22,6 +22,7 @@ import {
   HERO_IMAGE_URL,
   INSTAGRAM_HANDLE,
   INSTAGRAM_URL,
+  STARTER_COMPLETE_BUNDLE_COURSE,
   TRADING_QUOTES,
 } from '../data/catalogBaseline';
 import type { User } from 'firebase/auth';
@@ -378,10 +379,10 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
                 </span>
               </div>
               <h3 className="font-display text-xl sm:text-2xl font-semibold text-white">
-                Starter (₹299) · Complete Course (₹499) · 10-Seat Mentorship (₹1,999)
+                Starter (₹299) · Complete Course (₹499) · Buy Both Combo (₹699) · 10-Seat Mentorship (₹1,999)
               </h3>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                Start with clear chart foundations, master complete ICT liquidity and Killzone timing, or join a focused ten-student cohort with direct chart study reviews and an official Mentorship Bill. Zero fake signals.
+                Start with Starter (₹299) or Complete Course (₹499)—or buy Starter + Complete Course together for ₹699 only (Save ₹99). Or join our focused 10-seat Direct Mentorship cohort with personal chart audits and an official Mentorship Bill. Zero fake signals.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -616,6 +617,74 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
               })}
             </div>
           )}
+
+          {/* Starter + Complete Course Combo Callout */}
+          {(() => {
+            const isComboEnrolled = enrolledCourseIds.has(STARTER_COMPLETE_BUNDLE_COURSE.id);
+            const isComboPending = !isComboEnrolled && pendingCourseIds.has(STARTER_COMPLETE_BUNDLE_COURSE.id);
+            return (
+              <div className="rounded-xl bg-gradient-to-r from-[#0C1729] via-[#0B1222] to-[#081915] border border-emerald-500/40 p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                <div className="space-y-2 max-w-2xl">
+                  <div className="font-mono text-xs text-emerald-400">
+                    Stage 1 + Stage 2 Value Bundle · Save ₹99
+                  </div>
+                  <h3 className="font-display text-xl sm:text-2xl font-semibold text-white tracking-tight">
+                    Buy Starter (₹299) + Complete Course (₹499) Together for ₹699 Only
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                    Instead of paying ₹798 separately, unlock both Stage 1 Starter and Stage 2 Complete Course in one combined enrollment for{' '}
+                    <strong className="text-white font-mono">₹699</strong> only. All foundational and full ICT modules unlock together inside My Learning.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 shrink-0">
+                  <div className="text-left sm:text-right">
+                    <div className="text-xs font-mono text-slate-400 line-through tabular-nums">
+                      ₹798
+                    </div>
+                    <div className="font-mono text-2xl font-semibold text-emerald-400 tabular-nums">
+                      {formatInr(STARTER_COMPLETE_BUNDLE_COURSE.priceInr)}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onSelectCourse(STARTER_COMPLETE_BUNDLE_COURSE)}
+                      className="px-4 py-2.5 text-xs font-medium text-slate-200 hover:text-white border border-white/15 hover:bg-white/5 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      Combo Overview
+                    </button>
+                    {isComboEnrolled ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenLearning(STARTER_COMPLETE_BUNDLE_COURSE.id)}
+                        className="px-5 py-2.5 text-xs sm:text-sm font-medium bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        Open Combo Library
+                      </button>
+                    ) : isComboPending ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenLearning(STARTER_COMPLETE_BUNDLE_COURSE.id)}
+                        className="px-5 py-2.5 text-xs sm:text-sm font-medium bg-amber-500/15 border border-amber-500/40 text-amber-200 hover:bg-amber-500/25 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        Combo Pending Review
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onExploreStage(STARTER_COMPLETE_BUNDLE_COURSE)}
+                        className="px-5 py-2.5 text-xs sm:text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                      >
+                        <span>Get Both for ₹699</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </section>
 
@@ -643,6 +712,10 @@ export const HomeSections: React.FC<HomeSectionsProps> = ({
       {/* 3C. Detailed Stage Specifications & FAQ Disclosures */}
       <AcademySpecificationsSection
         onOpenStage={(stageId) => {
+          if (stageId === STARTER_COMPLETE_BUNDLE_COURSE.id) {
+            onExploreStage(STARTER_COMPLETE_BUNDLE_COURSE);
+            return;
+          }
           const match = courses.find((c) => c.id === stageId);
           if (match) {
             onExploreStage(match);

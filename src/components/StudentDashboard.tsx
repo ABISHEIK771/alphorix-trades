@@ -26,6 +26,7 @@ import {
   DEFAULT_MENTORSHIP_SETTINGS,
   INSTAGRAM_HANDLE,
   INSTAGRAM_URL,
+  STARTER_COMPLETE_BUNDLE_COURSE,
 } from '../data/catalogBaseline';
 import {
   fetchCourseLessons,
@@ -170,8 +171,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     }
   }, [initialCourseId, enrollments, activeCourseId]);
 
+  const allCatalogCourses = React.useMemo(
+    () =>
+      courses.some((c) => c.id === STARTER_COMPLETE_BUNDLE_COURSE.id)
+        ? courses
+        : [...courses, STARTER_COMPLETE_BUNDLE_COURSE],
+    [courses]
+  );
+
   const activeEnrollment = enrollments.find((e) => e.courseId === activeCourseId) || null;
-  const activeCourse = courses.find((c) => c.id === activeCourseId) || null;
+  const activeCourse = allCatalogCourses.find((c) => c.id === activeCourseId) || null;
   const isEnrollmentUnlocked =
     activeEnrollment?.status === 'active' || activeEnrollment?.status === 'completed';
 
@@ -460,7 +469,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 {/* Enrolled Courses Selector */}
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {enrollments.map((enr) => {
-                    const c = courses.find((item) => item.id === enr.courseId);
+                    const c = allCatalogCourses.find((item) => item.id === enr.courseId);
                     const isSelected = enr.courseId === activeCourseId;
                     return (
                       <button

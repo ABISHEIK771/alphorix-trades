@@ -14,6 +14,9 @@ export interface BaselineCouponDef {
   description: string;
 }
 
+export const STARTER_COMPLETE_BUNDLE_ID = 'starter-complete-bundle';
+export const STARTER_COMPLETE_BUNDLE_PRICE_INR = 699;
+
 export const BASELINE_PRICING: Record<string, BaselineCoursePricing> = {
   starter: {
     id: 'starter',
@@ -24,6 +27,11 @@ export const BASELINE_PRICING: Record<string, BaselineCoursePricing> = {
     id: 'complete-course',
     title: 'Complete Course',
     priceInr: 499,
+  },
+  [STARTER_COMPLETE_BUNDLE_ID]: {
+    id: STARTER_COMPLETE_BUNDLE_ID,
+    title: 'Starter + Complete Course Combo',
+    priceInr: STARTER_COMPLETE_BUNDLE_PRICE_INR,
   },
   mentorship: {
     id: 'mentorship',

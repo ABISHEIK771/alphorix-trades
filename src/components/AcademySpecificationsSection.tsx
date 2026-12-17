@@ -12,6 +12,7 @@ import {
 import {
   ACADEMY_FAQ_ITEMS,
   STAGE_SPECIFICATIONS,
+  STARTER_COMPLETE_BUNDLE_COURSE,
 } from '../data/catalogBaseline';
 
 interface AcademySpecificationsSectionProps {
@@ -201,6 +202,23 @@ export const AcademySpecificationsSection: React.FC<AcademySpecificationsSection
               </div>
             </motion.div>
           </AnimatePresence>
+
+          <div className="rounded-xl bg-[#0B1222] border border-emerald-500/35 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="text-xs sm:text-sm text-slate-200">
+              <span className="font-mono text-emerald-400 mr-2">Combo Offer ·</span>
+              Planning to study both <strong className="text-white">Stage 1 Starter (₹299)</strong> and{' '}
+              <strong className="text-white">Stage 2 Complete Course (₹499)</strong>? Buy both together for{' '}
+              <strong className="text-emerald-400 font-mono">₹699 only</strong> (Save ₹99).
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenStage(STARTER_COMPLETE_BUNDLE_COURSE.id)}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <span>View ₹699 Combo</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {/* Part 2: Interactive Animated FAQ Disclosures */}

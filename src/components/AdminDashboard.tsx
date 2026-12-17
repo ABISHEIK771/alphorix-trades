@@ -1858,6 +1858,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </option>
                     ))}
                   </select>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Videos uploaded to Starter or Complete Course automatically unlock for ₹699 Combo students too.
+                  </p>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>

@@ -13,7 +13,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { BASELINE_COUPONS } from '../data/baselinePricing';
+import { BASELINE_COUPONS, STARTER_COMPLETE_BUNDLE_ID } from '../data/baselinePricing';
 import {
   BASELINE_COURSES,
   BASELINE_LESSONS_BY_COURSE,
@@ -231,6 +231,37 @@ export async function fetchPublishedCourses(includeUnpublished = false): Promise
 }
 
 export async function fetchCourseLessons(courseId: string): Promise<Lesson[]> {
+  if (courseId === STARTER_COMPLETE_BUNDLE_ID) {
+    try {
+      const [starterSnap, completeSnap] = await Promise.all([
+        getDocs(query(collection(db, 'courses', 'starter', 'lessons'), orderBy('orderIndex', 'asc'), limit(100))),
+        getDocs(query(collection(db, 'courses', 'complete-course', 'lessons'), orderBy('orderIndex', 'asc'), limit(100))),
+      ]);
+      const starterLessons = (
+        !starterSnap.empty
+          ? starterSnap.docs.map((d) => d.data() as Lesson)
+          : BASELINE_LESSONS_BY_COURSE.starter || []
+      ).map((l) => ({
+        ...l,
+        moduleTitle: l.moduleTitle?.startsWith('Stage 1')
+          ? l.moduleTitle
+          : `Stage 1 · ${l.moduleTitle || 'Starter'}`,
+      }));
+      const completeLessons = (
+        !completeSnap.empty
+          ? completeSnap.docs.map((d) => d.data() as Lesson)
+          : BASELINE_LESSONS_BY_COURSE['complete-course'] || []
+      ).map((l) => ({
+        ...l,
+        moduleTitle: l.moduleTitle?.startsWith('Stage 2')
+          ? l.moduleTitle
+          : `Stage 2 · ${l.moduleTitle || 'Complete Course'}`,
+      }));
+      return [...starterLessons, ...completeLessons];
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'courses/starter/lessons');
+    }
+  }
   const path = `courses/${courseId}/lessons`;
   try {
     const q = query(collection(db, 'courses', courseId, 'lessons'), orderBy('orderIndex', 'asc'), limit(100));

@@ -862,8 +862,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
                 <div className="text-sm font-semibold text-white mt-0.5">{course.title}</div>
               </div>
-              <div className="font-mono text-lg font-semibold text-white tabular-nums shrink-0">
-                {formatInr(course.priceInr)}
+              <div className="text-right shrink-0">
+                {course.originalPriceInr > course.priceInr && (
+                  <div className="font-mono text-xs text-slate-400 line-through tabular-nums">
+                    {formatInr(course.originalPriceInr)}
+                  </div>
+                )}
+                <div className="font-mono text-lg font-semibold text-white tabular-nums">
+                  {formatInr(course.priceInr)}
+                </div>
+                {course.originalPriceInr > course.priceInr && (
+                  <div className="font-mono text-[11px] text-emerald-400 tabular-nums">
+                    Combo Save {formatInr(course.originalPriceInr - course.priceInr)}
+                  </div>
+                )}
               </div>
             </div>
 

@@ -11,6 +11,7 @@ import {
 import {
   COURSE_STAGE_DETAILS,
   DEFAULT_MENTORSHIP_SETTINGS,
+  STARTER_COMPLETE_BUNDLE_COURSE,
 } from '../data/catalogBaseline';
 import type { Course, MentorshipSettings } from '../types/academy';
 import { formatInr } from '../utils/formatters';
@@ -232,7 +233,7 @@ export const CompareStagesPage: React.FC<CompareStagesPageProps> = ({
               Compare All 3 Stages at alphorix
             </h1>
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-              Review pricing, lesson format, one-on-one coaching, weekly classes, doubt clearance, and private WhatsApp batch access side by side before choosing your stage.
+              Review pricing (Starter ₹299, Complete Course ₹499, or buy both together for ₹699 only), lesson format, one-on-one coaching, weekly classes, doubt clearance, and private WhatsApp batch access side by side.
             </p>
           </div>
 
@@ -356,6 +357,70 @@ export const CompareStagesPage: React.FC<CompareStagesPageProps> = ({
             );
           })}
         </section>
+
+        {/* Starter + Complete Course ₹699 Combo Banner */}
+        {(() => {
+          const comboEnrolled = enrolledCourseIds.has(STARTER_COMPLETE_BUNDLE_COURSE.id);
+          const comboPending = !comboEnrolled && pendingCourseIds.has(STARTER_COMPLETE_BUNDLE_COURSE.id);
+          return (
+            <section className="rounded-xl bg-gradient-to-r from-[#0C1729] via-[#0B1222] to-[#081915] border border-emerald-500/40 p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+              <div className="space-y-2 max-w-2xl">
+                <div className="font-mono text-xs text-emerald-400">
+                  Stages 1 + 2 Combined Offer · Save ₹99
+                </div>
+                <h2 className="font-display text-xl sm:text-2xl font-semibold text-white">
+                  Starter (₹299) + Complete Course (₹499) Together = ₹699 Only
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                  Save ₹99 when enrolling in both self-paced stages together (₹699 instead of ₹798). Instant access to all Stage 1 Starter and Stage 2 Complete Course lessons upon confirmation.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-4 shrink-0">
+                <div className="text-left sm:text-right">
+                  <div className="text-xs font-mono text-slate-400 line-through tabular-nums">₹798</div>
+                  <div className="font-mono text-2xl font-semibold text-emerald-400 tabular-nums">
+                    {formatInr(STARTER_COMPLETE_BUNDLE_COURSE.priceInr)}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onExploreStage(STARTER_COMPLETE_BUNDLE_COURSE)}
+                    className="px-4 py-2.5 border border-white/15 hover:bg-white/5 text-slate-200 hover:text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Explore Combo
+                  </button>
+                  {comboEnrolled ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenLearning(STARTER_COMPLETE_BUNDLE_COURSE.id)}
+                      className="px-5 py-2.5 bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      Open in My Learning
+                    </button>
+                  ) : comboPending ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenLearning(STARTER_COMPLETE_BUNDLE_COURSE.id)}
+                      className="px-5 py-2.5 bg-amber-500/15 border border-amber-500/40 text-amber-200 hover:bg-amber-500/25 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      Pending Confirmation
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onStartEnrollment(STARTER_COMPLETE_BUNDLE_COURSE)}
+                      className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-medium rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                    >
+                      <span>Join Both for ₹699</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </section>
+          );
+        })()}
 
         {/* Detailed Comparison Matrix */}
         <section className="space-y-6">

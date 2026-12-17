@@ -38,7 +38,10 @@ import {
   isStudentProfileComplete,
   type RegistrationFormValues,
 } from './services/academyService';
-import { DEFAULT_MENTORSHIP_SETTINGS } from './data/catalogBaseline';
+import {
+  DEFAULT_MENTORSHIP_SETTINGS,
+  STARTER_COMPLETE_BUNDLE_COURSE,
+} from './data/catalogBaseline';
 import type {
   CertificateRecord,
   Course,
@@ -421,28 +424,50 @@ function AcademyApp() {
     document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
   };
 
-  const enrolledCourseIds = React.useMemo(
-    () =>
-      new Set(
-        enrollments
-          .filter((e) => e.status === 'active' || e.status === 'completed')
-          .map((e) => e.courseId)
-      ),
-    [enrollments]
-  );
+  const enrolledCourseIds = React.useMemo(() => {
+    const set = new Set(
+      enrollments
+        .filter((e) => e.status === 'active' || e.status === 'completed')
+        .map((e) => e.courseId)
+    );
+    if (set.has(STARTER_COMPLETE_BUNDLE_COURSE.id)) {
+      set.add('starter');
+      set.add('complete-course');
+    }
+    return set;
+  }, [enrollments]);
 
-  const pendingCourseIds = React.useMemo(
-    () =>
-      new Set(
-        enrollments.filter((e) => e.status === 'pending').map((e) => e.courseId)
-      ),
-    [enrollments]
-  );
+  const pendingCourseIds = React.useMemo(() => {
+    const set = new Set(
+      enrollments.filter((e) => e.status === 'pending').map((e) => e.courseId)
+    );
+    if (set.has(STARTER_COMPLETE_BUNDLE_COURSE.id)) {
+      set.add('starter');
+      set.add('complete-course');
+    }
+    return set;
+  }, [enrollments]);
 
   const handleOpenLearning = (courseId: string) => {
     setDetailCourse(null);
     setStudentInitialTab('courses');
-    setActiveLearningCourseId(courseId);
+    let targetLearningId = courseId;
+    if (
+      (courseId === 'starter' || courseId === 'complete-course') &&
+      !enrollments.some(
+        (e) =>
+          e.courseId === courseId &&
+          (e.status === 'active' || e.status === 'completed' || e.status === 'pending')
+      ) &&
+      enrollments.some(
+        (e) =>
+          e.courseId === STARTER_COMPLETE_BUNDLE_COURSE.id &&
+          (e.status === 'active' || e.status === 'completed' || e.status === 'pending')
+      )
+    ) {
+      targetLearningId = STARTER_COMPLETE_BUNDLE_COURSE.id;
+    }
+    setActiveLearningCourseId(targetLearningId);
     setActiveView('student');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -618,7 +643,14 @@ function AcademyApp() {
           />
         ) : activeView === 'enroll' ? (
           <EnrollmentFlowPage
-            course={enrollCourse || courses.find((c) => c.id === selectedStageId) || courses[0] || null}
+            course={
+              enrollCourse ||
+              (selectedStageId === STARTER_COMPLETE_BUNDLE_COURSE.id
+                ? STARTER_COMPLETE_BUNDLE_COURSE
+                : courses.find((c) => c.id === selectedStageId)) ||
+              courses[0] ||
+              null
+            }
             allCourses={courses}
             user={user}
             profile={profile}

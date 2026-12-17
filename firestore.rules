@@ -41,14 +41,26 @@ service cloud.firestore {
       return courseId in [
         'starter',
         'complete-course',
+        'starter-complete-bundle',
         'mentorship'
       ];
     }
 
+    function hasStarterCompleteBundle() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_starter-complete-bundle'))
+        && get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_starter-complete-bundle')).data.status in ['active', 'completed'];
+    }
+
     function isEnrolled(courseId) {
       return isSignedIn()
-        && exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId))
-        && get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId)).data.status in ['active', 'completed'];
+        && (
+          (
+            exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId))
+            && get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId)).data.status in ['active', 'completed']
+          )
+          || (courseId in ['starter', 'complete-course'] && hasStarterCompleteBundle())
+        );
     }
 
     // 3. Entity Validation Blueprints

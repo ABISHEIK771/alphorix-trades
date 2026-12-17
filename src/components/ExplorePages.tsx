@@ -21,6 +21,7 @@ import {
   DEFAULT_MENTORSHIP_SETTINGS,
   INSTAGRAM_HANDLE,
   INSTAGRAM_URL,
+  STARTER_COMPLETE_BUNDLE_COURSE,
   TRADING_QUOTES,
   ACADEMY_OVERVIEW,
 } from '../data/catalogBaseline';
@@ -66,8 +67,16 @@ export const StagesExplorePage: React.FC<StagesExplorePageProps> = ({
   onNavigateHome,
 }) => {
 
+  const catalogWithCombo = React.useMemo(
+    () =>
+      courses.some((c) => c.id === STARTER_COMPLETE_BUNDLE_COURSE.id)
+        ? courses
+        : [...courses, STARTER_COMPLETE_BUNDLE_COURSE],
+    [courses]
+  );
+
   const activeCourse =
-    courses.find((c) => c.id === selectedStageId) || courses[0] || null;
+    catalogWithCombo.find((c) => c.id === selectedStageId) || courses[0] || null;
   const stageMeta = activeCourse
     ? COURSE_STAGE_DETAILS[activeCourse.id]
     : undefined;
@@ -167,6 +176,33 @@ export const StagesExplorePage: React.FC<StagesExplorePageProps> = ({
             );
           })}
         </div>
+
+        {/* Combo Plan Strip */}
+        <button
+          type="button"
+          onClick={() => onSelectStageId(STARTER_COMPLETE_BUNDLE_COURSE.id)}
+          className={`w-full text-left p-5 rounded-xl border transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+            activeCourse?.id === STARTER_COMPLETE_BUNDLE_COURSE.id
+              ? 'bg-[#0D172B] border-emerald-500/60'
+              : 'bg-[#0B1222] border-emerald-500/30 hover:border-emerald-500/55'
+          }`}
+        >
+          <div className="space-y-1">
+            <div className="font-mono text-xs text-emerald-400 font-medium">
+              Combo Plan · Stages 1 + 2 Together · Save ₹99
+            </div>
+            <div className="font-display text-lg font-semibold text-white">
+              {STARTER_COMPLETE_BUNDLE_COURSE.title} — Starter (₹299) + Complete Course (₹499)
+            </div>
+            <div className="text-xs text-slate-300">
+              Buy both together for <strong className="text-white font-mono">₹699 only</strong> (instead of ₹798 separately) and unlock both libraries inside My Learning.
+            </div>
+          </div>
+          <div className="flex items-baseline gap-2.5 shrink-0">
+            <span className="font-mono text-xs text-slate-400 line-through tabular-nums">₹798</span>
+            <span className="font-mono text-2xl font-semibold text-emerald-400 tabular-nums">₹699</span>
+          </div>
+        </button>
 
         {/* Active Stage Exploration Detail View */}
         {activeCourse && (
@@ -297,8 +333,15 @@ export const StagesExplorePage: React.FC<StagesExplorePageProps> = ({
                     <span className="font-mono text-2xl font-semibold text-white tabular-nums">
                       {formatInr(activeCourse.priceInr)}
                     </span>
+                    {activeCourse.originalPriceInr > activeCourse.priceInr && (
+                      <span className="font-mono text-xs text-slate-400 line-through tabular-nums">
+                        {formatInr(activeCourse.originalPriceInr)}
+                      </span>
+                    )}
                     <span className="text-xs text-slate-400">
-                      One-time fee
+                      {activeCourse.originalPriceInr > activeCourse.priceInr
+                        ? `Save ${formatInr(activeCourse.originalPriceInr - activeCourse.priceInr)} · One-time fee`
+                        : 'One-time fee'}
                     </span>
                   </div>
                 </div>
@@ -622,7 +665,15 @@ export const EnrollmentFlowPage: React.FC<EnrollmentFlowPageProps> = ({
   onOpenLearning,
   onBackToExplore,
 }) => {
-  const activeCourse = course || allCourses[0] || null;
+  const selectableCourses = React.useMemo(
+    () =>
+      allCourses.some((c) => c.id === STARTER_COMPLETE_BUNDLE_COURSE.id)
+        ? allCourses
+        : [...allCourses, STARTER_COMPLETE_BUNDLE_COURSE],
+    [allCourses]
+  );
+
+  const activeCourse = course || selectableCourses[0] || null;
   const stageMeta = activeCourse
     ? COURSE_STAGE_DETAILS[activeCourse.id]
     : undefined;
@@ -947,8 +998,8 @@ export const EnrollmentFlowPage: React.FC<EnrollmentFlowPageProps> = ({
                 <div className="text-xs font-medium text-emerald-400">
                   Selected Curriculum Stage
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {allCourses.map((c, idx) => {
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {selectableCourses.map((c, idx) => {
                     const selected = c.id === activeCourse.id;
                     const label =
                       COURSE_STAGE_DETAILS[c.id]?.stageLabel || `Stage ${idx + 1}`;
@@ -969,13 +1020,22 @@ export const EnrollmentFlowPage: React.FC<EnrollmentFlowPageProps> = ({
                         <div className="text-sm font-semibold text-white mt-0.5">
                           {c.title}
                         </div>
-                        <div className="font-mono text-xs text-slate-300 mt-1 tabular-nums">
-                          {formatInr(c.priceInr)}
+                        <div className="font-mono text-xs text-slate-300 mt-1 tabular-nums flex items-baseline gap-1.5">
+                          <span>{formatInr(c.priceInr)}</span>
+                          {c.originalPriceInr > c.priceInr && (
+                            <span className="text-[10px] text-slate-500 line-through">
+                              {formatInr(c.originalPriceInr)}
+                            </span>
+                          )}
                         </div>
                       </button>
                     );
                   })}
                 </div>
+                <p className="text-[11px] text-slate-400">
+                  Tip: Buying Starter (₹299) + Complete Course (₹499) together as the Combo costs{' '}
+                  <strong className="text-emerald-400 font-mono">₹699 only</strong> (Save ₹99 vs ₹798).
+                </p>
               </div>
             </div>
 

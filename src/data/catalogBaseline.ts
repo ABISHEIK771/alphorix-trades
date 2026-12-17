@@ -1,4 +1,8 @@
 import type { Course, Lesson, MentorshipSettings, PaymentSettings } from '../types/academy';
+import {
+  STARTER_COMPLETE_BUNDLE_ID,
+  STARTER_COMPLETE_BUNDLE_PRICE_INR,
+} from './baselinePricing';
 
 export const HERO_IMAGE_URL = '/src/assets/images/hero_trading_desk_1796716933799.jpg';
 
@@ -50,11 +54,11 @@ export interface AcademySpotlightAd {
 export const ACADEMY_SPOTLIGHT_ADS: AcademySpotlightAd[] = [
   {
     id: 'ad-scratch-to-mastery',
-    eyebrow: 'Full Curriculum Path',
-    headline: 'Read ICT Market Structure From Scratch to Mastery',
-    priceHighlight: 'Stages 1 & 2 · From ₹299',
-    body: 'Progress step by step from basic candlestick literacy and fixed risk boundaries (Starter ₹299) into complete ICT liquidity delivery and session timing (Complete Course ₹499).',
-    ctaLabel: 'Compare Stage 1 & Stage 2',
+    eyebrow: 'Full Curriculum & Combo Offer',
+    headline: 'Starter ₹299 · Complete Course ₹499 · Buy Both for ₹699 Only',
+    priceHighlight: 'Save ₹99 on Combo',
+    body: 'Start with Starter (₹299) or Complete Course (₹499)—or unlock BOTH Starter + Complete Course together in one combo for ₹699 only (instead of ₹798).',
+    ctaLabel: 'Compare Stages & Combo',
     target: 'stages',
   },
   {
@@ -84,7 +88,7 @@ export const PROMO_VIDEOS: PromoVideoItem[] = [
     title: 'Inside alphorix Trading Academy: Scratch to Mastery & All 3 Stages',
     durationLabel: '01:15',
     summary:
-      'Our official narrated briefing with background music introducing alphorix Trading Academy, ICT market structure, capital protection, and all three stages (Starter ₹299, Complete Course ₹499, and 10-Seat Direct Mentorship ₹1,999).',
+      'Our official narrated briefing with background music introducing alphorix Trading Academy, ICT market structure, capital protection, Starter (₹299), Complete Course (₹499), the Starter + Complete Course Combo (₹699 only), and 10-Seat Direct Mentorship (₹1,999).',
     quote: 'Every consistent skill begins with patience, observation, and respect for structure.',
     videoUrl: '/videos/alphorix_academy_overview.mp4',
     posterUrl: '/src/assets/images/hero_trading_desk_1796716933799.jpg',
@@ -256,6 +260,29 @@ export const COURSE_STAGE_DETAILS: Record<string, StageDetailContent> = {
     ],
     includesBill: true,
   },
+  [STARTER_COMPLETE_BUNDLE_ID]: {
+    stageLabel: 'Stages 1 + 2 Combo',
+    tagline: 'Starter (₹299) + Complete Course (₹499) Together for ₹699 Only',
+    summary:
+      'Get both Stage 1 Starter (₹299) and Stage 2 Complete Course (₹499) together in one combined enrollment for ₹699 only—saving ₹99 compared to buying separately (₹798).',
+    highlights: [
+      'Unlocks ALL Stage 1 Starter videos AND ALL Stage 2 Complete Course ICT videos together',
+      'Combo price is ₹699 only (regular separate total ₹798 — instant ₹99 savings)',
+      'Seamless progression from candlestick & risk foundations into full ICT liquidity & Killzone timing',
+    ],
+    exploreSections: [
+      {
+        title: 'Stage 1 Starter Videos Included',
+        description:
+          'All foundational chart literacy, break-of-structure basics, and 1% risk discipline lessons unlocked automatically.',
+      },
+      {
+        title: 'Stage 2 Complete Course Videos Included',
+        description:
+          'Full library of uploaded ICT liquidity sweeps, Fair Value Gaps, Order Blocks, and Killzone session timing videos.',
+      },
+    ],
+  },
 };
 
 export const ACADEMY_OVERVIEW = {
@@ -357,6 +384,33 @@ export const BASELINE_COURSES: Course[] = [
     featured: true,
   },
 ];
+
+export const STARTER_COMPLETE_BUNDLE_COURSE: Course = {
+  id: STARTER_COMPLETE_BUNDLE_ID,
+  title: 'Starter + Complete Course Combo',
+  subtitle: 'Stages 1 & 2 Bundle · ₹699 Only (Save ₹99 vs ₹798)',
+  category: 'Combo · Stages 1 & 2',
+  description:
+    'Enroll in both Stage 1 Starter (₹299) and Stage 2 Complete Course (₹499) together for ₹699 only. Unlocks every uploaded Starter foundation video and every Complete Course ICT module inside My Learning.',
+  difficulty: 'All Levels',
+  durationHours: 0,
+  lessonCount: 0,
+  priceInr: STARTER_COMPLETE_BUNDLE_PRICE_INR,
+  originalPriceInr: 798,
+  thumbnailUrl: '/src/assets/images/course_technical_charts_1796716933363.jpg',
+  svgMotif: 'trend-grid',
+  instructorName: 'alphorix Academy',
+  instructorTitle: 'alphorix Trading Academy',
+  instructorBio: '',
+  curriculumPreview: [],
+  outcomes: [
+    'Full access to Stage 1 Starter (₹299 value) + Stage 2 Complete Course (₹499 value)',
+    'Combined bundle price is ₹699 only — save ₹99 compared to ₹798 separate purchase',
+    'Unified progress tracking & single payment receipt inside My Learning',
+  ],
+  published: true,
+  featured: true,
+};
 
 export const BASELINE_LESSONS_BY_COURSE: Record<string, Lesson[]> = {
   starter: [],
@@ -465,6 +519,10 @@ export const STAGE_SPECIFICATIONS: StageSpecificationTab[] = [
 
 export const ACADEMY_FAQ_ITEMS = [
   {
+    q: 'Can I buy both Starter (₹299) and Complete Course (₹499) together for a combo price?',
+    a: 'Yes. Individually, Starter is ₹299 and Complete Course is ₹499 (₹798 total). If you buy Starter + Complete Course together as our Combo Plan, the total price is ₹699 only (you save ₹99) and both Stage 1 and Stage 2 videos unlock inside My Learning.',
+  },
+  {
     q: 'Do any alphorix stages provide live buy/sell calls or trade signals?',
     a: 'No. Every stage at alphorix Trading Academy is strictly educational. We teach objective ICT market structure, liquidity logic, session timing, and capital risk discipline so you can analyze charts independently.',
   },
@@ -474,7 +532,7 @@ export const ACADEMY_FAQ_ITEMS = [
   },
   {
     q: 'What makes Stage 3 Mentorship different from Stage 2 Complete Course?',
-    a: 'Stage 2 gives you the complete self-paced video curriculum for ₹499. Stage 3 Mentorship (₹1,999) caps each batch at strictly 10 seats and adds one-on-one personal guidance, weekly structured classes, direct doubt clearance, private batch WhatsApp access, and an Official Mentorship Bill.',
+    a: 'Stage 2 gives you the complete self-paced video curriculum for ₹499 (or ₹699 when bundled with Starter ₹299). Stage 3 Mentorship (₹1,999) caps each batch at strictly 10 seats and adds one-on-one personal guidance, weekly structured classes, direct doubt clearance, private batch WhatsApp access, and an Official Mentorship Bill.',
   },
   {
     q: 'How can I message the administrator about payment verification or doubts?',
